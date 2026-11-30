@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -17,7 +18,11 @@ from mh_risk_outreach.config import (
     RANK_ORDER,
 )
 from mh_risk_outreach.datasets import DatasetSplit
-from mh_risk_outreach.db.assessments import _finalize_scoring, _validate_scoring
+from mh_risk_outreach.db.assessments import (
+    _append_reassessment,
+    _finalize_scoring,
+    _validate_scoring,
+)
 from mh_risk_outreach.db.operational_population import (
     load_operational_member_ids,
     load_operational_split,
@@ -145,13 +150,14 @@ def save_operational_scores(
     scores: pd.DataFrame,
     *,
     expected_inputs: list[AssessmentInputs],
-    expected_cohort_id: str | None,
+    expected_cohort: PublishedCohort | None,
     baseline_recommendations: dict[int, Recommendation] | None = None,
     reassessment: tuple[int, dict[str, object]] | None = None,
+    new_reassessment: tuple[AssessmentInputs, dict[str, object]] | None = None,
     validate_model: Callable[[], None] | None = None,
     db_path: str = DEFAULT_DB_PATH,
-) -> None:
-    """Publish the worklist and optionally finalize its pending assessment."""
+) -> int | None:
+    """Publish the worklist and optionally save its scored assessment."""
     if reassessment is not None:
         _validate_scoring(reassessment[1])
     columns = (
@@ -186,21 +192,42 @@ def save_operational_scores(
             raise ValueError(
                 "assessment inputs changed during scoring; run scoring again"
             )
-        cohort = _published_cohort(conn)
-        if (cohort.cohort_id if cohort else None) != expected_cohort_id:
+        if _published_cohort(conn) != expected_cohort:
             raise ValueError(
                 "operational worklist changed during scoring; run scoring again"
             )
-        if reassessment is not None:
+        assessment_id = None
+        if (
+            reassessment is not None or new_reassessment is not None
+        ) and worklist_requires_refresh(conn, member_ids):
+            raise ValueError(WRONG_POPULATION)
+        if new_reassessment is not None:
+            candidate, scoring = new_reassessment
+            assessment_id = _append_reassessment(
+                conn,
+                candidate.member_id,
+                candidate.current_id,
+                json.loads(candidate.current_inputs),
+                scoring,
+            )
+            rows.loc[
+                rows[MEMBER_ID].eq(candidate.member_id),
+                ["score_assessment_id", "safety_assessment_id"],
+            ] = assessment_id
+        elif reassessment is not None:
             _finalize_scoring(conn, *reassessment)
+            assessment_id = reassessment[0]
         conn.execute("DELETE FROM operational_scores")
-        conn.executemany(statement, rows.itertuples(index=False, name=None))
+        inserted = conn.executemany(statement, rows.itertuples(index=False, name=None))
+        if inserted.rowcount != len(member_ids):
+            raise ValueError("operational scores must cover the held-out population")
         if baseline_recommendations:
             _save_baseline_recommendations(
                 conn, str(rows["cohort_id"].iat[0]), baseline_recommendations
             )
         if validate_model is not None:
             validate_model()
+        return assessment_id
 
 
 def _save_baseline_recommendations(

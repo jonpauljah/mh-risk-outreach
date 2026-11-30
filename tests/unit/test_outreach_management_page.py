@@ -529,3 +529,254 @@ def test_dashboard_reads_capacity_and_active_cases_in_one_snapshot(
     assert _metrics(at)["Remaining standard slots"] == "1"
     assert at.tabs[1].multiselect[0].options == ["16"]
     assert at.tabs[2].dataframe[0].value["Member ID"].tolist() == [13]
+
+
+def _open_reassessment(at: AppTest) -> AppTest:
+    _button(at, "Reassess Member").click().run()
+    assert not at.exception
+    assert not at.tabs
+    return at
+
+
+def _find_member(at: AppTest, member_id: str) -> AppTest:
+    _widget(at.text_input, "Member ID").set_value(member_id)
+    _button(at, "Find Member").click().run()
+    assert not at.exception
+    return at
+
+
+def _widget(widgets, label):
+    return next(widget for widget in widgets if widget.label == label)
+
+
+def _create_baseline(db_path: str) -> int:
+    policy = outreach_policy.OutreachPolicy(2, db_path=db_path)
+    case_id = policy.create_case(policy.worklists().standard_outreach[0])
+    return next(
+        case["assessment_id"]
+        for case in list_active_cases(db_path)
+        if case["case_id"] == case_id
+    )
+
+
+def _database_contents(db_path: str) -> list[str]:
+    with closing(sqlite3.connect(db_path)) as conn:
+        return list(conn.iterdump())
+
+
+def test_reassessment_lookup_reports_invalid_unknown_outside_and_no_baseline(scored_db):
+    at = _open_reassessment(_page().run())
+    for value, message in (
+        ("", "Enter a Member ID."),
+        ("13.0", "Enter a valid Member ID using digits."),
+        ("999", "Member 999 was not found."),
+        ("1", "Member 1 is outside the operational holdout."),
+        ("13", "Member 13 has no saved baseline assessment."),
+    ):
+        _find_member(at, value)
+        assert message in at.error[0].value
+        assert not at.radio
+        assert not at.number_input
+
+
+def test_reassessment_lookup_on_empty_database_does_not_create_it(db_path):
+    at = _find_member(_open_reassessment(_page().run()), "13")
+    assert at.error[0].value == "Member 13 was not found."
+    assert not Path(db_path).exists()
+
+
+def test_reassessment_explains_unavailable_scoring(scored_db):
+    _create_baseline(scored_db)
+    with closing(sqlite3.connect(scored_db)) as conn, conn:
+        conn.execute("DELETE FROM operational_scores")
+
+    at = _find_member(_open_reassessment(_page().run()), "13")
+    assert "Operational scoring is unavailable" in at.warning[0].value
+    assert _button(at, "Save Operational Reassessment").disabled
+    assert not at.error
+
+
+def test_all_demo_presets_are_editable_and_leave_database_unchanged(
+    scored_db, monkeypatch
+):
+    _create_baseline(scored_db)
+    at = _page().run()
+    with closing(sqlite3.connect(scored_db)) as conn, conn:
+        conn.execute("DELETE FROM operational_recommendations")
+    before = _database_contents(scored_db)
+
+    def fail(*args, **kwargs):
+        pytest.fail(
+            "The reassessment preview invoked scoring or recommendation preparation"
+        )
+
+    with monkeypatch.context() as preview_patch:
+        preview_patch.setattr(operational, "submit_operational_reassessment", fail)
+        preview_patch.setattr(operational, "_compute_baseline_recommendations", fail)
+        _find_member(_open_reassessment(at), "13")
+        stored = _widget(at.number_input, "Sleep Trouble").value
+        at.radio[0].set_value("Demo preview").run()
+        for name, expected in (
+            (
+                "Low social support",
+                {"Social Support": 3, "Loneliness": 8, "Feel Understood": 3},
+            ),
+            (
+                "Work stress",
+                {"Work Stress Level": 9, "Work Life Balance": 3, "Job Satisfaction": 3},
+            ),
+            (
+                "Sleep difficulty",
+                {"Sleep Trouble": 8, "Sleep Hours Night": 5.0, "Fatigue": 8},
+            ),
+        ):
+            _widget(at.selectbox, "Demo preset").select(name).run()
+            assert {
+                label: _widget(at.number_input, label).value for label in expected
+            } == expected
+            assert "Save Operational Reassessment" not in [
+                button.label for button in at.button
+            ]
+
+        _widget(at.number_input, "Sleep Trouble").set_value(4).run()
+        assert _widget(at.number_input, "Sleep Trouble").value == 4
+        at.radio[0].set_value("Manual reassessment").run()
+        assert _widget(at.number_input, "Sleep Trouble").value == stored
+        at.radio[0].set_value("Demo preview").run()
+        assert _widget(at.selectbox, "Demo preset").value is None
+        assert not at.exception
+        assert _database_contents(scored_db) == before
+
+    _button(at, "Back to Outreach Management").click().run()
+    assert not at.exception
+    assert [tab.label for tab in at.tabs] == [
+        "Safety Review",
+        "Standard Outreach",
+        "Active Cases",
+    ]
+
+
+def test_stale_reassessment_requires_reload_and_keeps_correctable_draft(scored_db):
+    _create_baseline(scored_db)
+    at = _find_member(_open_reassessment(_page().run()), "13")
+    newer_id = submit_reassessment(13, {"Sleep_Trouble": 2}, scored_db)
+    before = _database_contents(scored_db)
+
+    _widget(at.number_input, "Sleep Trouble").set_value(8)
+    _button(at, "Save Operational Reassessment").click().run()
+    assert "Reload the current assessment" in at.error[0].value
+    assert _widget(at.number_input, "Sleep Trouble").value == 8
+    assert _database_contents(scored_db) == before
+
+    _button(at, "Reload Current Assessment").click().run()
+    assert not at.exception
+    assert not at.error
+    assert f"Current assessment {newer_id}" in at.subheader[0].value
+    assert _widget(at.number_input, "Sleep Trouble").value == 2
+
+
+def test_overlapping_reassessment_shows_exact_saved_pair_and_actual_current(
+    scored_db, monkeypatch
+):
+    baseline_id = _create_baseline(scored_db)
+    at = _find_member(_open_reassessment(_page().run()), "13")
+    saved_ids = []
+
+    def save_pair(member_id, edits, *, expected_assessment_id, db_path, artifacts_dir):
+        assert member_id == 13
+        assert expected_assessment_id == baseline_id
+        assert edits == {"Sleep_Trouble": 8}
+        assert db_path == scored_db
+        for sleep, score in ((8, 88), (2, 47)):
+            saved_id = submit_reassessment(member_id, {"Sleep_Trouble": sleep}, db_path)
+            finalize_scoring(
+                saved_id,
+                {
+                    "risk_score": score,
+                    "band_level_priority": "High" if score > 50 else "Low",
+                    "rank_priority": 2,
+                    "explanation": f"SHAP reason for {sleep}",
+                    "operational_model_name": "logistic_regression",
+                    "model_version": "v1",
+                    "rank_context": {"cohort_id": "cohort", "cohort_size": 5},
+                    "recommendation_action": "Behavioral-health resource review",
+                    "recommendation_reason": f"Recommendation for {sleep}",
+                    "recommendation_rule_version": "outreach-rules-v1",
+                },
+                db_path,
+            )
+            saved_ids.append(saved_id)
+        return saved_ids[0]
+
+    monkeypatch.setattr(operational, "submit_operational_reassessment", save_pair)
+    _widget(at.number_input, "Sleep Trouble").set_value(8)
+    _button(at, "Save Operational Reassessment").click().run()
+    assert not at.exception
+    saved, current = saved_ids
+    assert at.success[0].value == f"Saved operational reassessment {saved}."
+    assert [heading.value for heading in at.subheader] == [
+        f"Saved reassessment {saved}",
+        f"Member 13 · Current assessment {current}",
+    ]
+    saved_comparison = at.dataframe[0].value.set_index("Field")
+    assert saved_comparison.loc["Assessment ID"].tolist() == [
+        str(baseline_id),
+        str(saved),
+    ]
+    assert saved_comparison.loc["Risk score (0–100)", "After"] == "88.0"
+    assert saved_comparison.loc["Risk band", "After"] == "High"
+    assert saved_comparison.loc["Scoring status", "After"] == "Scored"
+    assert saved_comparison.loc["Contact rank", "After"] == "2"
+    assert (
+        saved_comparison.loc["Model explanation (SHAP)", "After"] == "SHAP reason for 8"
+    )
+    assert (
+        saved_comparison.loc["Recommendation explanation", "After"]
+        == "Recommendation for 8"
+    )
+    assert saved_comparison.loc["Model version", "After"] == "v1"
+    assert saved_comparison.loc["Ranking cohort", "After"] == "cohort"
+
+    reopened = _find_member(_open_reassessment(_page().run()), "13")
+    assert len(reopened.dataframe) == 1
+    comparison = reopened.dataframe[0].value.set_index("Field")
+    assert comparison.loc["Assessment ID"].tolist() == [str(saved), str(current)]
+    assert comparison.loc["Sleep Trouble"].tolist() == ["8", "2"]
+    assert all(field.replace("_", " ") in comparison.index for field in config.FEATURES)
+    assert comparison.loc["Age", "Before"] == comparison.loc["Age", "After"]
+
+
+@pytest.mark.parametrize("large", [2**53 + 7, -(2**53 + 7)])
+def test_legacy_large_integer_is_exact_and_correctable(scored_db, monkeypatch, large):
+    with closing(sqlite3.connect(scored_db)) as conn, conn:
+        conn.execute(
+            "UPDATE patients SET Work_Hours_Per_Week = ? WHERE Member_ID = 13", (large,)
+        )
+    baseline_id = _create_baseline(scored_db)
+    at = _find_member(_open_reassessment(_page().run()), "13")
+    field = "Work Hours Per Week"
+    assert _widget(at.text_input, field).value == str(large)
+    assert at.dataframe[0].value.set_index("Field").loc[field, "After"] == str(large)
+    calls = []
+
+    def rejected_save(
+        member_id, edits, *, expected_assessment_id, db_path, artifacts_dir
+    ):
+        assert member_id == 13
+        assert expected_assessment_id == baseline_id
+        assert db_path == scored_db
+        calls.append(edits)
+        raise sqlite3.OperationalError("Test database error")
+
+    monkeypatch.setattr(operational, "submit_operational_reassessment", rejected_save)
+    _widget(at.text_input, field).set_value("12.5")
+    _button(at, "Save Operational Reassessment").click().run()
+    assert at.error[0].value == "Work Hours Per Week must be an integer."
+    assert _widget(at.text_input, field).value == "12.5"
+    assert not calls
+
+    _widget(at.text_input, field).set_value(str(large + 1))
+    _button(at, "Save Operational Reassessment").click().run()
+    assert "database could not save" in at.error[0].value
+    assert _widget(at.text_input, field).value == str(large + 1)
+    assert calls == [{"Work_Hours_Per_Week": large + 1}]

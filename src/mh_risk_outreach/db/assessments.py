@@ -1,11 +1,9 @@
-"""Store full survey snapshots separately from replaceable model-score rows.
-
-Reassessments are saved immediately; scoring is supplied by a later explicit run.
-"""
+"""Store full survey snapshots separately from replaceable model-score rows."""
 
 import json
 import math
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from numbers import Integral, Real
 from pathlib import Path
@@ -166,6 +164,30 @@ def _insert_assessment(
     return cursor.lastrowid
 
 
+def _merge_reassessment_inputs(
+    current_inputs: str, edits: dict[str, Any]
+) -> dict[str, Any]:
+    return _validate_inputs({**json.loads(current_inputs), **edits})
+
+
+def _append_reassessment(
+    conn: sqlite3.Connection,
+    member_id: int,
+    current_id: int,
+    inputs: dict[str, Any],
+    scoring: dict[str, Any] | None = None,
+) -> int:
+    assessment_id = _insert_assessment(conn, member_id, inputs, "reassessment", scoring)
+    pointer = conn.execute(
+        """UPDATE member_assessment_state SET assessment_id=?, updated_at=?
+           WHERE Member_ID=? AND assessment_id=?""",
+        (assessment_id, _now(), member_id, current_id),
+    )
+    if pointer.rowcount != 1:
+        raise ValueError("assessment inputs changed during scoring; run scoring again")
+    return assessment_id
+
+
 def submit_reassessment(
     member_id: int,
     edits: dict[str, Any],
@@ -189,7 +211,7 @@ def submit_reassessment(
             raise ValueError(f"unknown member {member_id}")
         require_operational_member(member_id, load_operational_member_ids(conn))
         current = conn.execute(
-            """SELECT a.inputs_json FROM member_assessment_state c
+            """SELECT a.assessment_id, a.inputs_json FROM member_assessment_state c
                JOIN risk_assessments a USING (assessment_id)
                WHERE c.Member_ID = ?""",
             (member_id,),
@@ -198,16 +220,11 @@ def submit_reassessment(
             raise ValueError(
                 "member has no assessment history; first case creates the baseline"
             )
-        merged = json.loads(current["inputs_json"])
-        merged.update(edits)
+        merged = _merge_reassessment_inputs(current["inputs_json"], edits)
         # Every explicit submission gets its own history row, including an
         # unchanged submission. No outreach-case column is updated here.
-        assessment_id = _insert_assessment(conn, member_id, merged, "reassessment")
-        conn.execute(
-            """INSERT INTO member_assessment_state(Member_ID, assessment_id, updated_at)
-               VALUES (?, ?, ?) ON CONFLICT(Member_ID) DO UPDATE
-               SET assessment_id=excluded.assessment_id, updated_at=excluded.updated_at""",
-            (member_id, assessment_id, _now()),
+        assessment_id = _append_reassessment(
+            conn, member_id, current["assessment_id"], merged
         )
         conn.commit()
         return assessment_id
@@ -273,6 +290,62 @@ def _finalize_scoring(
         raise ValueError("assessment is absent, not current, or already finalized")
 
 
+def _decode_assessment(row: sqlite3.Row) -> dict[str, Any]:
+    result = dict(row)
+    result["inputs"] = json.loads(result.pop("inputs_json"))
+    rank_context = result.pop("rank_context_json")
+    result["rank_context"] = json.loads(rank_context) if rank_context else None
+    return result
+
+
+def load_reassessment_comparison(
+    member_id: int, db_path: str | Path = DEFAULT_DB_PATH
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Load the current assessment and the member's preceding saved assessment."""
+    if not Path(db_path).is_file():
+        raise ValueError(f"Member {member_id} was not found.")
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("BEGIN")
+        if (
+            conn.execute(
+                "SELECT 1 FROM patients WHERE Member_ID=?", (member_id,)
+            ).fetchone()
+            is None
+        ):
+            raise ValueError(f"Member {member_id} was not found.")
+        if member_id not in load_operational_member_ids(conn):
+            raise ValueError(f"Member {member_id} is outside the operational holdout.")
+        current = conn.execute(
+            """SELECT a.* FROM member_assessment_state c
+               JOIN risk_assessments a USING (assessment_id, Member_ID)
+               WHERE c.Member_ID=? AND EXISTS (
+                   SELECT 1 FROM risk_assessments baseline
+                   WHERE baseline.Member_ID=c.Member_ID AND baseline.source='baseline'
+               )""",
+            (member_id,),
+        ).fetchone()
+        if current is None:
+            raise ValueError(
+                f"Member {member_id} has no saved baseline assessment. "
+                "The first outreach case saves the baseline."
+            )
+        result = _decode_assessment(current)
+        try:
+            if not isinstance(result["inputs"], dict):
+                raise TypeError("assessment inputs must be a dictionary")
+            _validate_inputs(result["inputs"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                "The current assessment is missing saved survey data."
+            ) from exc
+        previous = conn.execute(
+            """SELECT * FROM risk_assessments WHERE Member_ID=? AND assessment_id<?
+               ORDER BY assessment_id DESC LIMIT 1""",
+            (member_id, current["assessment_id"]),
+        ).fetchone()
+        return result, _decode_assessment(previous) if previous is not None else None
+
+
 def get_assessment(
     assessment_id: int, db_path: str | Path = DEFAULT_DB_PATH
 ) -> dict[str, Any] | None:
@@ -282,14 +355,7 @@ def get_assessment(
         row = conn.execute(
             "SELECT * FROM risk_assessments WHERE assessment_id=?", (assessment_id,)
         ).fetchone()
-        if row is None:
-            return None
-        result = dict(row)
-        result["inputs"] = json.loads(result.pop("inputs_json"))
-        rank_context = result.pop("rank_context_json")
-        # PendingScoring is a valid readable state with no rank context yet.
-        result["rank_context"] = json.loads(rank_context) if rank_context else None
-        return result
+        return _decode_assessment(row) if row is not None else None
     finally:
         conn.close()
 

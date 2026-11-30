@@ -79,7 +79,15 @@ current assessment reference, and case are saved together. The case action
 and any supplied recommendation reason and rule version are saved in the
 baseline and the case. The member must already have a published worklist score.
 
-After submitting a reassessment, call
+The manager form uses
+`mh_risk_outreach.operational.submit_operational_reassessment` for a scored
+manual save. It checks the assessment ID loaded in the form and recalculates
+the held-out cohort with the configured model artifact and its saved bands.
+After rechecking the inputs, cohort, and model version, it saves the scored
+snapshot, current reference, and updated worklist in one SQLite transaction.
+Demo preset edits stay in the form.
+
+Backend callers that save a pending reassessment can call
 `mh_risk_outreach.operational.finalize_operational_reassessment` with the latest
 pending assessment ID. It reruns scoring and ranking for the 2,000 held-out
 members and uses the pending snapshot for that member's score and
