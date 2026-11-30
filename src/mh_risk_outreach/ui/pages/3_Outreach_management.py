@@ -1,4 +1,4 @@
-"""Streamlit worklists and manager-selected outreach case creation."""
+"""Streamlit outreach worklists and case management."""
 
 import logging
 import os
@@ -248,8 +248,8 @@ def _case_form(policy: OutreachPolicy, case: dict[str, Any]) -> None:
     snapshot = sha256(repr(case).encode()).hexdigest()
     form_key = f"outreach_case_{case_id}_{snapshot}"
     if case["status"] == "Pending":
-        actions = list(dict.fromkeys((recommended, *OUTREACH_ACTIONS)))
-        default_action = selected if selected in actions else recommended
+        default_action = selected if selected is not None else recommended
+        actions = list(dict.fromkeys((recommended, *OUTREACH_ACTIONS, default_action)))
         action_key = f"{form_key}_action"
         justification_key = f"{form_key}_justification"
         with st.form(form_key, enter_to_submit=False):
@@ -273,9 +273,7 @@ def _case_form(policy: OutreachPolicy, case: dict[str, Any]) -> None:
                     lambda: accept_case(
                         case_id,
                         policy.db_path,
-                        expected_action=selected
-                        if selected is not None
-                        else recommended,
+                        expected_action=default_action,
                         expected_justification=justification,
                         decision=(
                             st.session_state[action_key],
@@ -324,7 +322,10 @@ def _case_form(policy: OutreachPolicy, case: dict[str, Any]) -> None:
             on_click=_submit_case_update,
             args=(
                 lambda: complete_case(
-                    case_id, policy.db_path, expected_outcome=saved_outcome
+                    case_id,
+                    policy.db_path,
+                    expected_outcome=saved_outcome,
+                    expected_outcome_recorded_at=recorded_at,
                 ),
                 f"Completed case {case_id}.",
             ),

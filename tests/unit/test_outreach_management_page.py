@@ -11,6 +11,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from mh_risk_outreach import config, operational, outreach_policy
+from mh_risk_outreach.db import outreach
 from mh_risk_outreach.db.assessments import finalize_scoring, submit_reassessment
 from mh_risk_outreach.db.outreach import (
     CASE_OUTCOMES,
@@ -19,6 +20,7 @@ from mh_risk_outreach.db.outreach import (
     list_active_cases,
     list_member_history,
     record_case_outcome,
+    select_case_action,
 )
 from mh_risk_outreach.db.repository import save_records
 from mh_risk_outreach.recommendations import OUTREACH_ACTIONS, recommend_action
@@ -270,17 +272,48 @@ def test_override_requires_nonblank_justification_and_preserves_proposal(scored_
     assert f"Saved override justification · {justification}" in context
 
 
-def test_stale_completion_requires_reviewing_current_outcome(scored_db):
+def test_accept_retains_previously_selected_outreach_action(scored_db):
+    policy = outreach_policy.OutreachPolicy(2, db_path=scored_db)
+    case_id = policy.create_case(policy.worklists().standard_outreach[0])
+    original = list_active_cases(scored_db)[0]
+    action = "Legacy follow-up action"
+    justification = "Follow-up already agreed with the member."
+    assert action not in OUTREACH_ACTIONS
+    select_case_action(case_id, action, scored_db, justification=justification)
+
+    at = _page().run()
+    active = _open_case(at, case_id)
+    assert active.selectbox[0].value == action
+    assert active.text_area[0].value == justification
+    _button(active, "Accept Case").click().run()
+
+    assert not at.exception
+    assert at.tabs[2].success[0].value == f"Accepted case {case_id}."
+    accepted = list_active_cases(scored_db)[0]
+    assert accepted["status"] == "Accepted"
+    assert accepted["accepted_action"] == accepted["selected_action"] == action
+    assert accepted["override_justification"] == justification
+    assert accepted["recommended_action"] == original["recommended_action"]
+
+
+@pytest.mark.parametrize("new_outcome", ["Reached — engaged", "Not reached"])
+def test_stale_completion_requires_reviewing_current_outcome(
+    scored_db, monkeypatch, new_outcome
+):
     policy = outreach_policy.OutreachPolicy(2, db_path=scored_db)
     case_id = policy.create_case(policy.worklists().standard_outreach[0])
     case = list_active_cases(scored_db)[0]
     accept_case(case_id, scored_db, expected_action=case["recommended_action"])
+    first_recorded_at = "2026-11-16T12:00:00+00:00"
+    monkeypatch.setattr(outreach, "_now", lambda: first_recorded_at)
     record_case_outcome(case_id, "Not reached", scored_db)
     at = _page().run()
     active = _open_case(at, case_id)
     assert active.selectbox[0].value == "Not reached"
 
-    record_case_outcome(case_id, "Reached — engaged", scored_db)
+    new_recorded_at = "2026-11-16T13:00:00+00:00"
+    monkeypatch.setattr(outreach, "_now", lambda: new_recorded_at)
+    record_case_outcome(case_id, new_outcome, scored_db)
     _button(active, "Complete Case").click().run()
 
     assert not at.exception
@@ -290,9 +323,12 @@ def test_stale_completion_requires_reviewing_current_outcome(scored_db):
     assert active.subheader[0].value == f"Case {case_id} · Member 13"
     case = list_active_cases(scored_db)[0]
     assert case["status"] == "Accepted"
-    assert case["outcome"] == "Reached — engaged"
+    assert case["outcome"] == new_outcome
+    assert case["outcome_recorded_at"] == new_recorded_at
     assert case["completed_at"] is None
-    assert f"Saved outcome · {case['outcome']}" in {item.value for item in active.text}
+    context = {item.value for item in active.text}
+    assert f"Saved outcome · {new_outcome}" in context
+    assert f"Outcome recorded at · {new_recorded_at}" in context
     assert _metrics(at)["Remaining standard slots"] == "1"
 
 

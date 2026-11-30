@@ -436,6 +436,25 @@ def test_acceptance_atomically_saves_supported_override(database):
     assert accepted["override_justification"] == "Reason"
 
 
+def test_acceptance_can_keep_an_uncatalogued_saved_draft(database):
+    path, _ = database
+    case_id = create_case(7, "Contact", score(), path)
+    select_case_action(case_id, "Legacy action", path, justification="Original reason")
+
+    accept_case(
+        case_id,
+        path,
+        expected_action="Legacy action",
+        expected_justification="Original reason",
+        decision=("Legacy action", "Updated reason"),
+    )
+
+    accepted = get_case(case_id, path)
+    assert accepted["recommended_action"] == "Contact"
+    assert accepted["accepted_action"] == "Legacy action"
+    assert accepted["override_justification"] == "Updated reason"
+
+
 def test_outcome_save_requires_matching_reviewed_value_and_timestamp(database):
     path, _ = database
     case_id = create_case(7, "Contact", score(), path)
@@ -471,7 +490,20 @@ def test_completion_rejects_a_stale_outcome(database):
     with pytest.raises(ValueError, match="outcome changed"):
         complete_case(case_id, path, expected_outcome=reviewed["outcome"])
     assert get_case(case_id, path) == current
-    complete_case(case_id, path, expected_outcome=current["outcome"])
+    with pytest.raises(ValueError, match="outcome changed"):
+        complete_case(
+            case_id,
+            path,
+            expected_outcome=current["outcome"],
+            expected_outcome_recorded_at="2000-01-01T12:00:00+00:00",
+        )
+    assert get_case(case_id, path) == current
+    complete_case(
+        case_id,
+        path,
+        expected_outcome=current["outcome"],
+        expected_outcome_recorded_at=current["outcome_recorded_at"],
+    )
     completed = get_case(case_id, path)
     assert completed["status"] == "Completed"
     assert completed["outcome"] == "Reached — engaged"

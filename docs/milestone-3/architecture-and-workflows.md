@@ -170,7 +170,8 @@ the action for review is the original recommendation. Acceptance compares
 both values under the write lock and clears any outcome left on a Pending
 case by an older version. The Streamlit form passes the submitted action and
 justification as the optional `decision` so SQLite applies the choice and
-acceptance in the same transaction.
+acceptance in the same transaction. A previously saved action remains available
+on that Pending case even if it falls outside the current action list.
 The original assessment link, recommendation, explanation, rule version, and
 model version stay available for comparison.
 
@@ -180,11 +181,11 @@ and timestamp to guard against overwriting a newer decision. Supported values
 are **Not reached**, **Reached — declined**, **Reached — engaged**, and
 **Referral completed**.
 Pass the outcome shown during review as `expected_outcome` to `complete_case()`.
-Completion checks it against the saved outcome under the write lock and freezes
-the case decisions. If a reviewed value has changed, refresh the case and
-review it again before submitting. SQLite stores UTC timestamps for acceptance,
-outcome recording, and completion. Invalid decisions leave the stored case
-unchanged.
+Streamlit also passes `expected_outcome_recorded_at`. Completion checks the
+reviewed values under the write lock and freezes the case decisions. If a
+reviewed value has changed, refresh the case and review it again before
+submitting. SQLite stores UTC timestamps for acceptance, outcome recording,
+and completion. Invalid decisions leave the stored case unchanged.
 
 `list_active_cases()` returns Pending and Accepted cases. `list_member_history()`
 includes Completed cases after their capacity slots are released. Reassessment

@@ -284,7 +284,11 @@ def accept_case(
             )
         if decision is not None:
             action, justification = decision
-            if action != recommended and action not in OUTREACH_ACTIONS:
+            if action is None or action not in (
+                recommended,
+                case["selected_action"],
+                *OUTREACH_ACTIONS,
+            ):
                 raise ValueError("unsupported outreach action")
         reason = _override_reason(action, recommended, justification)
         conn.execute(
@@ -318,13 +322,20 @@ def record_case_outcome(
 
 
 def complete_case(
-    case_id: int, db_path: str | Path = DEFAULT_DB_PATH, *, expected_outcome: str | None
+    case_id: int,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    *,
+    expected_outcome: str | None,
+    expected_outcome_recorded_at: str | None = None,
 ) -> None:
     """Complete an Accepted case with the recorded outcome the manager reviewed."""
     with _case_for_decision(case_id, "Accepted", db_path) as (conn, case):
         if case["outcome"] is None or case["outcome_recorded_at"] is None:
             raise ValueError("record an outcome before completing the case")
-        if case["outcome"] != expected_outcome:
+        if case["outcome"] != expected_outcome or (
+            expected_outcome_recorded_at is not None
+            and case["outcome_recorded_at"] != expected_outcome_recorded_at
+        ):
             raise ValueError("case outcome changed; refresh and review it again")
         conn.execute(
             "UPDATE outreach_cases SET status='Completed', completed_at=? WHERE case_id=?",
