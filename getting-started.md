@@ -144,8 +144,19 @@
    Each selected member gets one Pending case if the batch succeeds. If the
    worklist changed during review, use the refreshed queue to make a new
    selection. **Active Cases** lists Pending and Accepted cases. Select a case
-   and choose **Update Case** to open its details. Use **Refresh outreach** to
-   reload lists and capacity after changes made in another session.
+   and choose **Update Case** to review the recommendation and its assessment.
+
+   - **Pending.** Choose the original recommendation or another supported action,
+     then click **Accept Case**. Enter a justification for an alternative. The
+     accepted action and original recommendation are both kept in SQLite.
+   - **Accepted.** Choose **Not reached**, **Reached — declined**,
+     **Reached — engaged**, or **Referral completed**, then click **Save Outcome**.
+     Reopen the case and click **Complete Case** when the saved outcome is final.
+     Completion removes the case from the active list, releases its capacity
+     slot, and keeps the record in member history.
+
+   Each successful update returns to the refreshed active list. Use
+   **Refresh outreach** to reload changes made in another session.
 
    The prototype's default shared capacity is 100 active cases. Set
    `MH_RISK_OUTREACH_CAPACITY` before launching Streamlit to use a different

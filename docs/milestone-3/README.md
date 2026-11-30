@@ -11,8 +11,8 @@ and [current risk-scoring design](../risk-scoring.md) for the baseline.
 Milestone 3 aims to turn predictions into a manageable outreach workflow:
 preserve assessment history, recommend actions, let a manager select and track
 cases, and report outcomes. The [architecture and workflows](architecture-and-workflows.md)
-describe the intended data flow. Except where marked merged below, these are
-planned outcomes, not completed application behavior.
+describe the intended data flow. The progress table identifies the work
+available in the PR stack and the work still planned.
 
 ## Objectives and Scope
 
@@ -67,21 +67,19 @@ implementation guide.
 | [#35](https://github.com/jonpauljah/mh-risk-outreach/issues/35) | Current and historical assessments | #32, #34 | [PR #48](https://github.com/jonpauljah/mh-risk-outreach/pull/48) integrates first-case baselines and explicit reassessment finalization. The fixed 2,000-member holdout supersedes the earlier population scope in #35. |
 | [#36](https://github.com/jonpauljah/mh-risk-outreach/issues/36) | Deterministic NBA rules | #33–#35 | [PR #50](https://github.com/jonpauljah/mh-risk-outreach/pull/50) integrates [versioned rules](../risk-scoring.md#outreach-recommendation-rules) with operational assessment scoring. |
 | [#37](https://github.com/jonpauljah/mh-risk-outreach/issues/37) | Eligibility, safety, capacity | #35, #36 | [PR #51](https://github.com/jonpauljah/mh-risk-outreach/pull/51) implements both worklists, configurable shared capacity K, and transactional creation checks. |
-| [#38](https://github.com/jonpauljah/mh-risk-outreach/issues/38) | Case lifecycle | #32, #37; #35, #36 | Lifecycle policy is planned. Case storage primitives are available from #32. |
-| [#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39) | Worklists and case creation UI | #37, #38 | Outreach Management includes Safety Review, Standard Outreach, and Active Cases. |
-| [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) | Active case management UI | #38, #39 | Planned. |
+| [#38](https://github.com/jonpauljah/mh-risk-outreach/issues/38) | Case lifecycle | #32, #37; #35, #36 | [PR #52](https://github.com/jonpauljah/mh-risk-outreach/pull/52) persists case acceptance, outcomes, and completion. |
+| [#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39) | Worklists and case creation UI | #37, #38 | [PR #53](https://github.com/jonpauljah/mh-risk-outreach/pull/53) adds Safety Review, Standard Outreach, and Active Cases. |
+| [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) | Active case management UI | #38, #39 | Active Cases supports accepting an action, saving an outcome, and completing a case. |
 | [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) | Manual reassessment and demo presets | #34–#38 | Streamlit submission flow and presets are planned. Backend submission and finalization are available from #32 and #35. |
 | [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) | Read-only history and comparisons | #38, #39, #41 | Planned. |
 
 ## Remaining Work and Implementation Order
 
-1. Apply the eligibility and capacity policy to the case lifecycle (#38).
-   The manager-driven creation flow differs
-   from client contract wording and requires sponsor approval, as #37 notes.
-2. Integrate worklists (#39), case management (#40), and deliberate manual
-   reassessment (#41) in Streamlit. Add read-only reporting (#42) after case and
-   assessment histories are available. These groups may overlap where their
-   contracts are agreed; they do not imply assignments or dates.
+1. Add deliberate manual reassessment in Streamlit (#41).
+2. Add read-only reporting for case and assessment history (#42).
+
+The manager-driven case creation flow requires the sponsor approval
+noted in #37 because the client contract describes a different workflow.
 
 **Issue wording to update:** #41 asks for immediate recalculation and an atomic
 scored submission. The backend saves a new current snapshot as

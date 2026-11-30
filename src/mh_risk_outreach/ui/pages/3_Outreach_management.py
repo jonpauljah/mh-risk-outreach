@@ -3,6 +3,7 @@
 import logging
 import os
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
 from typing import Any
@@ -16,9 +17,16 @@ from mh_risk_outreach.config import (
     DEFAULT_TABLE,
     OUTREACH_CAPACITY_ENV,
 )
+from mh_risk_outreach.db.outreach import (
+    CASE_OUTCOMES,
+    accept_case,
+    complete_case,
+    record_case_outcome,
+)
 from mh_risk_outreach.db.repository import database_status
 from mh_risk_outreach.models.artifacts import DEFAULT_ARTIFACTS_DIR
 from mh_risk_outreach.outreach_policy import OutreachCandidate, OutreachPolicy
+from mh_risk_outreach.recommendations import OUTREACH_ACTIONS
 
 SCORE_COMMAND = "uv run python -m mh_risk_outreach.scoring --operational"
 SAFETY_LABELS = {
@@ -27,6 +35,10 @@ SAFETY_LABELS = {
 }
 CREATION_RESULT = "outreach_creation_result"
 UPDATE_CASE_ID = "outreach_update_case_id"
+CASE_PICKER = "outreach_case_picker"
+UPDATE_RESULT = "outreach_update_result"
+OUTREACH_TAB = "outreach_tab"
+ACTIVE_CASES_TAB = "Active Cases"
 logger = logging.getLogger(__name__)
 
 
@@ -173,19 +185,165 @@ def _worklist(
         )
 
 
-def _active_cases(cases: list[dict[str, Any]]) -> None:
+def _submit_case_update(update: Callable[[], None], success_message: str) -> None:
+    try:
+        update()
+    except sqlite3.Error:
+        logger.exception("Could not update outreach case")
+        st.session_state[UPDATE_RESULT] = (
+            False,
+            "The database could not save the case update. Please try again.",
+        )
+    except ValueError as exc:
+        message = str(exc).rstrip(".")
+        st.session_state[UPDATE_RESULT] = (
+            False,
+            message[:1].upper() + message[1:] + ".",
+        )
+    else:
+        st.session_state.pop(UPDATE_CASE_ID, None)
+        st.session_state[UPDATE_RESULT] = (True, success_message)
+    st.session_state[OUTREACH_TAB] = ACTIVE_CASES_TAB
+
+
+def _case_form(policy: OutreachPolicy, case: dict[str, Any]) -> None:
+    case_id = case["case_id"]
+    recommended = case["recommended_action"]
+    selected = case["selected_action"]
+    justification = case["override_justification"]
+    saved_outcome = case["outcome"]
+    recorded_at = case["outcome_recorded_at"]
+
+    st.subheader(f"Case {case_id} · Member {case['Member_ID']}")
+    st.write(f"**{case['status']}** · Assessment {case['assessment_id']}")
+    for label, value in (
+        ("Original recommendation", recommended),
+        ("Recommendation reason", case["recommendation_reason"]),
+        ("Selected action", selected),
+        ("Accepted action", case["accepted_action"]),
+        ("Saved override justification", justification),
+        ("Saved outcome", saved_outcome),
+    ):
+        st.text(f"{label} · {value if value is not None else '—'}")
+
+    with st.expander("Assessment and case details"):
+        for label, field in (
+            ("Assessment source", "source"),
+            ("Assessment created at", "assessment_created_at"),
+            ("Scoring status", "scoring_status"),
+            ("Operational model", "operational_model_name"),
+            ("Model version", "model_version"),
+            ("Recommendation rule version", "recommendation_rule_version"),
+            ("Risk score (0–100)", "risk_score"),
+            ("Risk band", "band_level_priority"),
+            ("Contact rank", "rank_priority"),
+            ("Case created at", "created_at"),
+            ("Case accepted at", "accepted_at"),
+            ("Outcome recorded at", "outcome_recorded_at"),
+        ):
+            value = case[field]
+            st.text(f"{label} · {value if value is not None else '—'}")
+
+    # When another session changes the case, discard drafts from the older review.
+    snapshot = sha256(repr(case).encode()).hexdigest()
+    form_key = f"outreach_case_{case_id}_{snapshot}"
+    if case["status"] == "Pending":
+        actions = list(dict.fromkeys((recommended, *OUTREACH_ACTIONS)))
+        default_action = selected if selected in actions else recommended
+        action_key = f"{form_key}_action"
+        justification_key = f"{form_key}_justification"
+        with st.form(form_key, enter_to_submit=False):
+            st.selectbox(
+                "Action to accept",
+                actions,
+                index=actions.index(default_action),
+                key=action_key,
+            )
+            st.text_area(
+                "Override justification",
+                value=justification or "",
+                help="Required when accepting an alternative to the original recommendation.",
+                key=justification_key,
+            )
+            st.form_submit_button(
+                "Accept Case",
+                type="primary",
+                on_click=_submit_case_update,
+                args=(
+                    lambda: accept_case(
+                        case_id,
+                        policy.db_path,
+                        expected_action=selected
+                        if selected is not None
+                        else recommended,
+                        expected_justification=justification,
+                        decision=(
+                            st.session_state[action_key],
+                            st.session_state[justification_key],
+                        ),
+                    ),
+                    f"Accepted case {case_id}.",
+                ),
+            )
+    else:
+        outcome_key = f"{form_key}_outcome"
+
+        def save_outcome() -> None:
+            outcome = st.session_state[outcome_key]
+            if outcome is None:
+                raise ValueError("Choose an outreach outcome before saving")
+            record_case_outcome(
+                case_id,
+                outcome,
+                policy.db_path,
+                reviewed_outcome=(saved_outcome, recorded_at),
+            )
+
+        with st.form(form_key, enter_to_submit=False):
+            st.selectbox(
+                "Outreach outcome",
+                CASE_OUTCOMES,
+                index=CASE_OUTCOMES.index(saved_outcome)
+                if saved_outcome in CASE_OUTCOMES
+                else None,
+                key=outcome_key,
+            )
+            st.form_submit_button(
+                "Save Outcome",
+                type="primary",
+                on_click=_submit_case_update,
+                args=(
+                    save_outcome,
+                    f"Saved outcome for case {case_id}.",
+                ),
+            )
+        st.button(
+            "Complete Case",
+            disabled=saved_outcome is None or recorded_at is None,
+            help="Completes the case with the saved outcome shown above.",
+            on_click=_submit_case_update,
+            args=(
+                lambda: complete_case(
+                    case_id, policy.db_path, expected_outcome=saved_outcome
+                ),
+                f"Completed case {case_id}.",
+            ),
+        )
+
+
+def _active_cases(policy: OutreachPolicy, cases: list[dict[str, Any]]) -> None:
+    result = st.session_state.pop(UPDATE_RESULT, None)
+    if result:
+        success, message = result
+        (st.success if success else st.error)(message)
+
     by_id = {case["case_id"]: case for case in cases}
     open_id = st.session_state.get(UPDATE_CASE_ID)
     if open_id in by_id:
-        case = by_id[open_id]
         if st.button("Back to Active Cases"):
             del st.session_state[UPDATE_CASE_ID]
             st.rerun()
-        st.subheader(f"Case {open_id} · Member {case['Member_ID']}")
-        st.write(f"**{case['status']}** · Assessment {case['assessment_id']}")
-        st.write(f"Original recommendation · {case['recommended_action']}")
-        if case["recommendation_reason"]:
-            st.write(case["recommendation_reason"])
+        _case_form(policy, by_id[open_id])
         return
     if open_id is not None:
         st.session_state.pop(UPDATE_CASE_ID)
@@ -213,11 +371,15 @@ def _active_cases(cases: list[dict[str, Any]]) -> None:
         "Case to update",
         list(by_id),
         index=None,
+        key=CASE_PICKER,
         format_func=lambda item: f"Case {item} · Member {by_id[item]['Member_ID']}",
     )
-    if st.button("Update Case", disabled=case_id is None):
-        st.session_state[UPDATE_CASE_ID] = case_id
-        st.rerun()
+
+    def open_case() -> None:
+        st.session_state[UPDATE_CASE_ID] = st.session_state[CASE_PICKER]
+        st.session_state[OUTREACH_TAB] = ACTIVE_CASES_TAB
+
+    st.button("Update Case", disabled=case_id is None, on_click=open_case)
 
 
 def main() -> None:
@@ -274,7 +436,9 @@ def main() -> None:
         )
 
     safety, standard, active = st.tabs(
-        ["Safety Review", "Standard Outreach", "Active Cases"]
+        ["Safety Review", "Standard Outreach", ACTIVE_CASES_TAB],
+        key=OUTREACH_TAB,
+        on_change="rerun",
     )
     with safety:
         _worklist(
@@ -295,7 +459,7 @@ def main() -> None:
             ),
         )
     with active:
-        _active_cases(cases)
+        _active_cases(policy, cases)
 
 
 main()

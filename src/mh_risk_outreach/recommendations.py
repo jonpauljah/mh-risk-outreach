@@ -18,6 +18,8 @@ _FINANCIAL = "Financial/social-services referral"
 _WORKPLACE = "Workplace-support referral"
 _LIFESTYLE = "Lifestyle/wellness support"
 _ROUTINE_ACTIONS = (_BEHAVIORAL, _SOCIAL, _FINANCIAL, _WORKPLACE, _LIFESTYLE)
+_FALLBACK_ACTION = "General wellness check-in"
+OUTREACH_ACTIONS = (SAFETY_REVIEW_ACTION, *_ROUTINE_ACTIONS, _FALLBACK_ACTION)
 _BUILT_IN_RULE_VERSION = "outreach-rules-v1"
 
 
@@ -166,7 +168,7 @@ def recommend_action(
             "recommendation_rule_version": rules.version,
         }
 
-    action = "General wellness check-in"
+    action = _FALLBACK_ACTION
     reason = "No configured outreach trigger was met."
     strongest = -1.0
     evidence = contributions if contributions is not None else {}

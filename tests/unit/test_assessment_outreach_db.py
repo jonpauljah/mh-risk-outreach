@@ -410,6 +410,55 @@ def test_acceptance_rejects_a_stale_action_or_justification(
     assert accepted["override_justification"] == justification
 
 
+def test_acceptance_atomically_saves_supported_override(database):
+    path, _ = database
+    case_id = create_case(7, "Contact", score(), path)
+    pending = get_case(case_id, path)
+    action = "Social-support referral"
+
+    for decision, error in (
+        (("Unsupported", "Reason"), "unsupported outreach action"),
+        ((action, "  "), "requires an override justification"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            accept_case(case_id, path, expected_action="Contact", decision=decision)
+        assert get_case(case_id, path) == pending
+
+    with pytest.raises(ValueError, match="action or justification changed"):
+        accept_case(case_id, path, expected_action=action, decision=(action, "Reason"))
+    assert get_case(case_id, path) == pending
+
+    accept_case(case_id, path, expected_action="Contact", decision=(action, " Reason "))
+    accepted = get_case(case_id, path)
+    assert accepted["status"] == "Accepted"
+    assert accepted["recommended_action"] == "Contact"
+    assert accepted["selected_action"] == accepted["accepted_action"] == action
+    assert accepted["override_justification"] == "Reason"
+
+
+def test_outcome_save_requires_matching_reviewed_value_and_timestamp(database):
+    path, _ = database
+    case_id = create_case(7, "Contact", score(), path)
+    accept_case(case_id, path, expected_action="Contact")
+    record_case_outcome(case_id, "Not reached", path, reviewed_outcome=(None, None))
+    accepted = get_case(case_id, path)
+
+    for reviewed in ((None, None), ("Not reached", "2000-01-01T12:00:00+00:00")):
+        with pytest.raises(ValueError, match="outcome changed"):
+            record_case_outcome(
+                case_id, "Reached — engaged", path, reviewed_outcome=reviewed
+            )
+        assert get_case(case_id, path) == accepted
+
+    record_case_outcome(
+        case_id,
+        "Reached — engaged",
+        path,
+        reviewed_outcome=(accepted["outcome"], accepted["outcome_recorded_at"]),
+    )
+    assert get_case(case_id, path)["outcome"] == "Reached — engaged"
+
+
 def test_completion_rejects_a_stale_outcome(database):
     path, _ = database
     case_id = create_case(7, "Contact", score(), path)
