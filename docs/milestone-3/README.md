@@ -70,12 +70,12 @@ implementation guide.
 | [#38](https://github.com/jonpauljah/mh-risk-outreach/issues/38) | Case lifecycle | #32, #37; #35, #36 | [PR #52](https://github.com/jonpauljah/mh-risk-outreach/pull/52) persists case acceptance, outcomes, and completion. |
 | [#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39) | Worklists and case creation UI | #37, #38 | [PR #53](https://github.com/jonpauljah/mh-risk-outreach/pull/53) adds Safety Review, Standard Outreach, and Active Cases. |
 | [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) | Active case management UI | #38, #39 | [PR #54](https://github.com/jonpauljah/mh-risk-outreach/pull/54) adds action acceptance, outcome recording, and case completion. |
-| [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) | Manual reassessment and demo presets | #34–#40 | Outreach Management supports an atomic scored submission, assessment comparisons, and three editable demo presets. |
-| [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) | Read-only history and comparisons | #38, #39, #41 | Planned. |
+| [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) | Manual reassessment and demo presets | #34–#40 | [PR #55](https://github.com/jonpauljah/mh-risk-outreach/pull/55) adds an atomic scored submission, assessment comparisons, and three editable demo presets. |
+| [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) | Read-only history and comparisons | #38, #39, #41 | The History & Reporting tab adds Overview, Completed Cases search, and Member History & Comparison through read-only SQLite queries. |
 
 ## Remaining Work and Implementation Order
 
-Add read-only reporting for case and assessment history (#42).
+Validate and document the complete proof of concept (#43).
 
 The manager-driven case creation flow requires the sponsor approval
 noted in #37 because the client contract describes a different workflow.

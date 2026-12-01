@@ -27,6 +27,7 @@ from mh_risk_outreach.db.repository import database_status
 from mh_risk_outreach.models.artifacts import DEFAULT_ARTIFACTS_DIR
 from mh_risk_outreach.outreach_policy import OutreachCandidate, OutreachPolicy
 from mh_risk_outreach.recommendations import OUTREACH_ACTIONS
+from mh_risk_outreach.ui.history import HISTORY_TAB, show_history
 from mh_risk_outreach.ui.reassessment import (
     REASSESSMENT_VIEW,
     close_reassessment,
@@ -453,8 +454,8 @@ def main() -> None:
         st.session_state[REASSESSMENT_VIEW] = True
         st.rerun()
 
-    safety, standard, active = st.tabs(
-        ["Safety Review", "Standard Outreach", ACTIVE_CASES_TAB],
+    safety, standard, active, history = st.tabs(
+        ["Safety Review", "Standard Outreach", ACTIVE_CASES_TAB, HISTORY_TAB],
         key=OUTREACH_TAB,
         on_change="rerun",
     )
@@ -478,6 +479,8 @@ def main() -> None:
         )
     with active:
         _active_cases(policy, cases)
+    with history:
+        show_history(policy.db_path)
 
 
 main()

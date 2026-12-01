@@ -76,7 +76,8 @@ input feature.
 The existing import and score repositories preserve their current behavior.
 The focused history access modules are `db/assessments.py` and
 `db/outreach.py`. Each connection opened by this persistence layer enables
-SQLite foreign-key enforcement. New database files are created locally and
+SQLite foreign-key enforcement. `db/reporting.py` reads the same history
+through read-only connections and never writes. New database files are created locally and
 ignored by Git; `schema.sql` is tracked.
 
 ## Import lifecycle and consumer queries

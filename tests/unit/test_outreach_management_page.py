@@ -88,8 +88,16 @@ def _button(container, label):
     return next(button for button in container.button if button.label == label)
 
 
+CAPACITY_METRICS = ("Shared capacity (K)", "Active cases", "Remaining standard slots")
+
+
 def _metrics(at: AppTest) -> dict[str, str]:
-    return {metric.label: metric.value for metric in at.metric}
+    # History & Reporting adds its own metrics; these tests check capacity only.
+    return {
+        metric.label: metric.value
+        for metric in at.metric
+        if metric.label in CAPACITY_METRICS
+    }
 
 
 def _open_case(at: AppTest, case_id: int):
@@ -108,12 +116,14 @@ def test_page_is_in_navigation_and_shows_empty_states(db_path):
         "Safety Review",
         "Standard Outreach",
         "Active Cases",
+        "History & Reporting",
     ]
     assert "No member records found" in at.warning[0].value
     assert [item.value for item in at.info] == [
         "There are no unreviewed safety concerns.",
         "There are no eligible standard outreach candidates.",
         "There are no active outreach cases.",
+        "No outreach cases have been completed yet.",
     ]
     assert not at.multiselect
     assert not Path(db_path).exists()
@@ -125,7 +135,7 @@ def test_create_selected_cases_and_refresh_through_lifecycle(
 ):
     monkeypatch.setenv(config.OUTREACH_CAPACITY_ENV, "3")
     at = _page().run()
-    safety, standard, _ = at.tabs
+    safety, standard, *_ = at.tabs
     assert not at.exception
     assert _metrics(at) == {
         "Shared capacity (K)": "3",
@@ -339,7 +349,7 @@ def test_safety_can_be_selected_at_full_capacity_and_pending_flags_stay_visible(
     policy.create_cases(policy.worklists().standard_outreach)
     submit_reassessment(13, {"Suicidal_Thoughts": 1}, scored_db)
     at = _page().run()
-    safety, standard, _ = at.tabs
+    safety, standard, *_ = at.tabs
     assert _metrics(at)["Remaining standard slots"] == "0"
     assert standard.info[0].value == "Standard outreach is at capacity."
     assert not standard.multiselect
@@ -653,6 +663,7 @@ def test_all_demo_presets_are_editable_and_leave_database_unchanged(
         "Safety Review",
         "Standard Outreach",
         "Active Cases",
+        "History & Reporting",
     ]
 
 
@@ -796,3 +807,200 @@ def test_legacy_large_integer_is_exact_and_correctable(scored_db, monkeypatch, l
     assert "database could not save" in at.error[0].value
     assert _widget(at.text_input, field).value == str(large + 1)
     assert calls == [{"Work_Hours_Per_Week": large + 1}]
+
+
+def _history(at: AppTest, view: str):
+    at.tabs[3].radio[0].set_value(view).run()
+    assert not at.exception
+    return at.tabs[3]
+
+
+def _lookup_history(at: AppTest, member_id: str):
+    _widget(at.tabs[3].text_input, "Member ID").set_value(member_id)
+    _button(at.tabs[3], "Look Up Member").click().run()
+    assert not at.exception
+    return at.tabs[3]
+
+
+def _search_completed(at: AppTest, member_id="", case_id="", outcomes=()):
+    tab = at.tabs[3]
+    _widget(tab.text_input, "Member ID").set_value(member_id)
+    _widget(tab.text_input, "Case ID").set_value(case_id)
+    tab.multiselect[0].set_value(list(outcomes))
+    _button(tab, "Search Completed Cases").click().run()
+    assert not at.exception
+    return at.tabs[3]
+
+
+def _history_metrics(at: AppTest) -> dict[str, str]:
+    return {metric.label: metric.value for metric in at.tabs[3].metric}
+
+
+def _complete_first_case(db_path: str, outcome: str, decision=None) -> dict:
+    _create_baseline(db_path)
+    case = list_active_cases(db_path)[0]
+    accept_case(
+        case["case_id"],
+        db_path,
+        expected_action=case["recommended_action"],
+        decision=decision,
+    )
+    record_case_outcome(case["case_id"], outcome, db_path)
+    complete_case(case["case_id"], db_path, expected_outcome=outcome)
+    return case
+
+
+def test_history_shows_empty_and_missing_member_states(scored_db):
+    at = _page().run()
+    # The first load publishes baseline recommendations; reporting must not write.
+    before = _database_contents(scored_db)
+    assert at.tabs[3].label == "History & Reporting"
+    assert _history_metrics(at) == {
+        "Completed cases": "0",
+        "Manual reassessments": "0",
+        "Completed without reassessment": "0",
+    }
+    assert at.tabs[3].info[0].value == "No outreach cases have been completed yet."
+
+    tab = _history(at, "Completed Cases")
+    assert tab.info[0].value == "No outreach cases have been completed yet."
+    tab = _search_completed(at, member_id="x")
+    assert tab.error[0].value == "Enter a valid Member ID using digits."
+
+    tab = _history(at, "Member History & Comparison")
+    assert "Enter an exact Member ID" in tab.caption[0].value
+    assert not tab.selectbox
+    for value, kind, message in (
+        ("13.0", "error", "Enter a valid Member ID using digits."),
+        ("999", "warning", "Member 999 was not found."),
+        ("1", "info", "Member 1 is outside the operational holdout"),
+        ("13", "info", "Member 13 has no outreach cases or saved assessments yet."),
+    ):
+        tab = _lookup_history(at, value)
+        assert message in getattr(tab, kind)[0].value
+        assert not tab.dataframe
+    assert _database_contents(scored_db) == before
+
+
+def test_history_reports_completed_case_without_reassessment(scored_db):
+    case = _complete_first_case(scored_db, "Not reached")
+    case_id = case["case_id"]
+    at = _page().run()
+    # The first load publishes baseline recommendations; reporting must not write.
+    before = _database_contents(scored_db)
+
+    assert _history_metrics(at) == {
+        "Completed cases": "1",
+        "Manual reassessments": "0",
+        "Completed without reassessment": "1",
+    }
+    outcomes = at.tabs[3].dataframe[0].value
+    assert dict(zip(outcomes["Recorded outcome"], outcomes["Completed cases"])) == {
+        "Not reached": 1,
+        "Reached — declined": 0,
+        "Reached — engaged": 0,
+        "Referral completed": 0,
+    }
+    recent = at.tabs[3].dataframe[1].value
+    assert recent["Case ID"].tolist() == [case_id]
+    assert recent["Next reassessment"].tolist() == ["None recorded"]
+    assert "does not show that engagement succeeded" in at.tabs[3].caption[0].value
+
+    tab = _history(at, "Completed Cases")
+    _widget(tab.selectbox, "Case details").select(case_id).run()
+    tab = at.tabs[3]
+    texts = [item.value for item in tab.text]
+    assert f"Original recommendation · {case['recommended_action']}" in texts
+    assert f"Accepted action · {case['recommended_action']}" in texts
+    assert "Override justification · —" in texts
+    assert "No reassessment was recorded after this case" in tab.info[0].value
+    assert not any("Next reassessment" in item.value for item in tab.markdown)
+
+    _history(at, "Member History & Comparison")
+    tab = _lookup_history(at, "13")
+    assert tab.dataframe[0].value["Case ID"].tolist() == [case_id]
+    assert tab.dataframe[1].value["Source"].tolist() == ["Baseline"]
+    assert "No reassessment has been recorded for Member 13" in tab.info[0].value
+    assert len(tab.dataframe) == 2
+    assert not tab.selectbox
+    assert _database_contents(scored_db) == before
+
+
+def test_history_search_and_comparison_after_reassessment(scored_db):
+    override = OUTREACH_ACTIONS[-1]
+    case = _complete_first_case(
+        scored_db,
+        "Reached — engaged",
+        decision=(override, "Member asked for a phone call"),
+    )
+    case_id = case["case_id"]
+    assert case["recommended_action"] != override
+    baseline_sleep = list_member_history(13, scored_db)["assessments"][0]["inputs"][
+        "Sleep_Trouble"
+    ]
+    assert baseline_sleep != 8
+    later = submit_reassessment(13, {"Sleep_Trouble": 8}, scored_db)
+    finalize_scoring(
+        later,
+        {
+            "risk_score": 88,
+            "band_level_priority": "High",
+            "rank_priority": 2,
+            "explanation": "SHAP reason for 8",
+            "operational_model_name": "logistic_regression",
+            "model_version": "v1",
+            "rank_context": {"cohort_id": "cohort", "cohort_size": 5},
+            "recommendation_action": "Behavioral-health resource review",
+            "recommendation_reason": "Recommendation for 8",
+            "recommendation_rule_version": "outreach-rules-v1",
+        },
+        scored_db,
+    )
+    at = _page().run()
+    # The first load publishes baseline recommendations; reporting must not write.
+    before = _database_contents(scored_db)
+    assert _history_metrics(at) == {
+        "Completed cases": "1",
+        "Manual reassessments": "1",
+        "Completed without reassessment": "0",
+    }
+
+    _history(at, "Completed Cases")
+    tab = _search_completed(at, member_id="16")
+    assert tab.info[0].value == "No completed cases match this search."
+    tab = _search_completed(at, case_id="abc")
+    assert tab.error[0].value == "Enter a valid Case ID using digits."
+    tab = _search_completed(at, outcomes=["Not reached"])
+    assert tab.info[0].value == "No completed cases match this search."
+    tab = _search_completed(at, member_id="13", outcomes=["Reached — engaged"])
+    found = tab.dataframe[0].value.iloc[0]
+    assert found["Case ID"] == case_id
+    assert found["Original recommendation"] == case["recommended_action"]
+    assert found["Accepted action"] == override
+    assert found["Recorded outcome"] == "Reached — engaged"
+    assert found["Next reassessment"] == f"Assessment {later} · 88.0"
+
+    _widget(tab.selectbox, "Case details").select(case_id).run()
+    tab = at.tabs[3]
+    texts = [item.value for item in tab.text]
+    assert "Override justification · Member asked for a phone call" in texts
+    assert "Risk score (0–100) · 88.0" in texts
+    assert "Contact rank · 2 of 5" in texts
+    assert any(f"Next reassessment {later}" in item.value for item in tab.markdown)
+    assert not tab.info
+
+    _history(at, "Member History & Comparison")
+    tab = _lookup_history(at, "13")
+    cases, assessments, changes, details = (frame.value for frame in tab.dataframe)
+    assert cases["Next reassessment"].tolist() == [f"Assessment {later} · 88.0"]
+    assert assessments["Source"].tolist() == ["Baseline", "Reassessment"]
+    assert assessments["Risk score (0–100)"].iloc[1] == "88.0"
+    assert assessments["Contact rank"].iloc[1] == "2 of 5"
+    assert changes.to_dict("records") == [
+        {"Field": "Sleep Trouble", "Baseline": str(baseline_sleep), "Later": "8"}
+    ]
+    details = details.set_index("Field")
+    assert details.loc["Assessment ID", "After"] == str(later)
+    assert details.loc["Sleep Trouble", "After"] == "8"
+    assert _widget(tab.selectbox, "Compare the baseline with").value == later
+    assert _database_contents(scored_db) == before
