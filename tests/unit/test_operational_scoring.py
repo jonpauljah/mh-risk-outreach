@@ -740,6 +740,70 @@ def test_reassessment_comparison_does_not_create_database(tmp_path):
     assert not missing.exists()
 
 
+def test_manual_submission_rejects_review_of_in_place_finalized_assessment(
+    setup_scoring,
+):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    member = int(records[MEMBER_ID].iat[0])
+    refresh_operational_worklist(**paths)
+    create_case(member, "Contact", db_path=db)
+    assessment_id = submit_reassessment(member, {}, db)
+    reviewed, _ = load_reassessment_comparison(member, db)
+    assert reviewed["scoring_status"] == "PendingScoring"
+
+    finalize_operational_reassessment(assessment_id, **paths)
+    original = load_operational_scores(db)
+    history = list_member_history(member, db)
+    assert get_assessment(assessment_id, db)["scoring_status"] == "Scored"
+    with pytest.raises(ValueError, match="current assessment changed; reload"):
+        submit_operational_reassessment(
+            member,
+            {},
+            expected_assessment_id=reviewed["assessment_id"],
+            expected_scoring_status=reviewed["scoring_status"],
+            **paths,
+        )
+
+    assert list_member_history(member, db) == history
+    pd.testing.assert_frame_equal(load_operational_scores(db), original)
+
+
+def test_manual_submission_preserves_large_peer_provenance(setup_scoring):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    member, peer = map(int, records[MEMBER_ID].iloc[:2])
+    training_member = int(split_dataset(load_from_db(db)).train[MEMBER_ID].iat[0])
+    refresh_operational_worklist(**paths)
+    create_case(member, "Contact", db_path=db)
+    original, _ = load_reassessment_comparison(member, db)
+    # Advance SQLite's next assessment ID beyond the exact float range.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            """INSERT INTO risk_assessments
+               (assessment_id, Member_ID, source, created_at, inputs_json, scoring_status)
+               VALUES (?, ?, 'reassessment', '2026-11-16', ?, 'PendingScoring')""",
+            (2**53, training_member, json.dumps(original["inputs"])),
+        )
+    create_case(peer, "Contact", db_path=db)
+    peer_id = get_current_assessment(peer, db)["assessment_id"]
+    assert peer_id == 2**53 + 1
+
+    scored_id = submit_operational_reassessment(
+        member, {}, expected_assessment_id=original["assessment_id"], **paths
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        saved = conn.execute(
+            """SELECT Member_ID, score_assessment_id, safety_assessment_id
+               FROM operational_scores WHERE Member_ID IN (?, ?)""",
+            (member, peer),
+        ).fetchall()
+        assert not conn.execute(
+            "PRAGMA foreign_key_check(operational_scores)"
+        ).fetchall()
+    assert set(saved) == {(member, scored_id, scored_id), (peer, peer_id, peer_id)}
+
+
 def test_manual_submission_scores_and_preserves_history(setup_scoring):
     paths, records = setup_scoring
     db = paths["db_path"]
@@ -780,7 +844,11 @@ def test_manual_submission_scores_and_preserves_history(setup_scoring):
     updated = {**baseline["inputs"], **edits}
     preview = score_operational_member(member, updated, **paths)
     scored_id = submit_operational_reassessment(
-        member, edits, expected_assessment_id=baseline_id, **paths
+        member,
+        edits,
+        expected_assessment_id=baseline_id,
+        expected_scoring_status=baseline["scoring_status"],
+        **paths,
     )
     scored, previous = load_reassessment_comparison(member, db)
     assert previous == baseline

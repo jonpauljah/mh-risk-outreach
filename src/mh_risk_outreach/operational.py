@@ -157,10 +157,14 @@ def submit_operational_reassessment(
     edits: dict[str, Any],
     *,
     expected_assessment_id: int,
+    expected_scoring_status: str | None = None,
     db_path: str = DEFAULT_DB_PATH,
     artifacts_dir: str = DEFAULT_ARTIFACTS_DIR,
 ) -> int:
-    """Append a scored snapshot and publish its cohort in the same transaction."""
+    """Append a scored snapshot and publish its cohort in the same transaction.
+
+    A reviewed status also guards against legacy scoring that keeps the same ID.
+    """
     split, assessment_inputs, cohort = load_operational_inputs(
         db_path, require_current_population=True
     )
@@ -181,7 +185,10 @@ def submit_operational_reassessment(
             f"Member {member_id} has no saved baseline assessment. "
             "The first outreach case saves the baseline."
         )
-    if current.current_id != expected_assessment_id:
+    if current.current_id != expected_assessment_id or (
+        expected_scoring_status is not None
+        and current.status != expected_scoring_status
+    ):
         raise ValueError("current assessment changed; reload the member before saving")
     inputs = _merge_reassessment_inputs(current.current_inputs, edits)
     return _publish_reassessment(
@@ -316,13 +323,21 @@ def _build_operational_worklist(
         "safety_assessment_id",
         "inputs_pending_scoring",
     ]
+    # Float inference for missing values would round large SQLite IDs.
     worklist[source_columns] = pd.DataFrame(
         [
             provenance.get(member_id, (None, None, False))
             for member_id in worklist[MEMBER_ID]
         ],
         columns=source_columns,
-    ).astype({"score_assessment_id": "Int64", "safety_assessment_id": "Int64"})
+        dtype=object,
+    ).astype(
+        {
+            "score_assessment_id": "Int64",
+            "safety_assessment_id": "Int64",
+            "inputs_pending_scoring": bool,
+        }
+    )
     worklist["operational_model_name"] = artifact.model_name
     worklist["cohort_id"] = uuid4().hex
     worklist["calculated_at"] = datetime.now(UTC).isoformat()

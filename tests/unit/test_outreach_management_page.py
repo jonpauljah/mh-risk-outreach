@@ -682,9 +682,18 @@ def test_overlapping_reassessment_shows_exact_saved_pair_and_actual_current(
     at = _find_member(_open_reassessment(_page().run()), "13")
     saved_ids = []
 
-    def save_pair(member_id, edits, *, expected_assessment_id, db_path, artifacts_dir):
+    def save_pair(
+        member_id,
+        edits,
+        *,
+        expected_assessment_id,
+        expected_scoring_status,
+        db_path,
+        artifacts_dir,
+    ):
         assert member_id == 13
         assert expected_assessment_id == baseline_id
+        assert expected_scoring_status == "Scored"
         assert edits == {"Sleep_Trouble": 8}
         assert db_path == scored_db
         for sleep, score in ((8, 88), (2, 47)):
@@ -760,10 +769,17 @@ def test_legacy_large_integer_is_exact_and_correctable(scored_db, monkeypatch, l
     calls = []
 
     def rejected_save(
-        member_id, edits, *, expected_assessment_id, db_path, artifacts_dir
+        member_id,
+        edits,
+        *,
+        expected_assessment_id,
+        expected_scoring_status,
+        db_path,
+        artifacts_dir,
     ):
         assert member_id == 13
         assert expected_assessment_id == baseline_id
+        assert expected_scoring_status == "Scored"
         assert db_path == scored_db
         calls.append(edits)
         raise sqlite3.OperationalError("Test database error")

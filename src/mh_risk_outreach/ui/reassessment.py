@@ -141,6 +141,7 @@ def _submit(
     policy: OutreachPolicy,
     member_id: int,
     assessment_id: int,
+    scoring_status: str,
     inputs: dict[str, Any],
     fields: dict[str, str],
     large_integers: set[str],
@@ -170,6 +171,7 @@ def _submit(
                 member_id,
                 edits,
                 expected_assessment_id=assessment_id,
+                expected_scoring_status=scoring_status,
                 db_path=policy.db_path,
                 artifacts_dir=policy.artifacts_dir,
             )
@@ -229,6 +231,7 @@ def _survey_form(
                 policy,
                 member_id,
                 current["assessment_id"],
+                current["scoring_status"],
                 inputs,
                 fields,
                 large_integers,
