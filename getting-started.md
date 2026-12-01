@@ -163,7 +163,29 @@
    nonnegative limit. Pending and Accepted cases from either queue count
    toward K. Eligible safety cases can still be created at that limit.
 
-8. Run the baseline test:
+8. Click **Reassess Member** in Outreach Management and look up the exact
+   Member ID. The first outreach case must already have saved a baseline.
+   You can also look up members whose cases have been completed.
+
+   Review the saved inputs, enter the updated survey responses, and click
+   **Save Operational Reassessment**. The app recalculates the score, band,
+   contact rank, SHAP explanation, and recommendation before saving. If
+   operational scores are unavailable or outdated, rerun step 6 and review
+   the member again.
+
+   After a save, compare the previous and saved assessments side by side.
+   The comparison includes unchanged responses and the model version and
+   cohort used for scoring. Contact rank is relative to each recorded cohort.
+   Reopen the member to compare the current and preceding assessments.
+   A qualifying reassessment can make a member eligible for a later case.
+   Creating that case still requires a separate manager action.
+
+   **Demo preview** offers three editable synthetic scenarios
+   (**Low social support**, **Work stress**, and **Sleep difficulty**).
+   Demo edits stay in the preview. Returning to manual entry reloads the
+   saved responses.
+
+9. Run the baseline test:
 
    ```bash
    uv run pytest

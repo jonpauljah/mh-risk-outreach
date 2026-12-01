@@ -27,6 +27,11 @@ from mh_risk_outreach.db.repository import database_status
 from mh_risk_outreach.models.artifacts import DEFAULT_ARTIFACTS_DIR
 from mh_risk_outreach.outreach_policy import OutreachCandidate, OutreachPolicy
 from mh_risk_outreach.recommendations import OUTREACH_ACTIONS
+from mh_risk_outreach.ui.reassessment import (
+    REASSESSMENT_VIEW,
+    close_reassessment,
+    show_reassessment,
+)
 
 SCORE_COMMAND = "uv run python -m mh_risk_outreach.scoring --operational"
 SAFETY_LABELS = {
@@ -416,6 +421,14 @@ def main() -> None:
         )
         return
 
+    if st.session_state.get(REASSESSMENT_VIEW):
+        st.button("Back to Outreach Management", on_click=close_reassessment)
+        show_reassessment(
+            policy,
+            worklists.scoring_issue if worklists else "Import member records first.",
+        )
+        return
+
     if worklists:
         for column, (label, value) in zip(
             st.columns(3),
@@ -435,6 +448,10 @@ def main() -> None:
         st.warning(
             "No member records found. Run `uv run python -m mh_risk_outreach.etl.pipeline` to import them."
         )
+
+    if st.button("Reassess Member"):
+        st.session_state[REASSESSMENT_VIEW] = True
+        st.rerun()
 
     safety, standard, active = st.tabs(
         ["Safety Review", "Standard Outreach", ACTIVE_CASES_TAB],

@@ -20,9 +20,11 @@ assessment is always created atomically with their first case.
 Assessment score fields are either all null with
 `scoring_status='PendingScoring'`, or supplied together with
 `scoring_status='Scored'`. The current pointer tracks the latest submitted
-assessment, including one still pending. Scoring finalization accepts
-caller-supplied score results and can change only that current pending row
-once; recommendation metadata can remain absent until its engine is available.
+assessment, including one still pending. The manager form appends a scored
+snapshot with a recommendation, advances the current pointer, and publishes
+the worklist in one transaction. The two-step backend scoring finalization
+accepts caller-supplied score results and can change only the current pending
+row, once. Recommendation metadata is optional for that low-level operation.
 `risk_score` is constrained to 0–100. No ML is invoked by the database layer.
 
 Assessment snapshots retain the operational model name and version,

@@ -21,10 +21,12 @@ from mh_risk_outreach.config import (
     TARGET,
 )
 from mh_risk_outreach.datasets import split_dataset
+from mh_risk_outreach.db import operational_scores
 from mh_risk_outreach.db.assessments import (
     finalize_scoring,
     get_assessment,
     get_current_assessment,
+    load_reassessment_comparison,
     submit_reassessment,
 )
 from mh_risk_outreach.db.operational_scores import (
@@ -47,6 +49,7 @@ from mh_risk_outreach.operational import (
     operational_model_name,
     refresh_operational_worklist,
     score_operational_member,
+    submit_operational_reassessment,
 )
 from mh_risk_outreach.outreach_policy import OutreachPolicy
 from mh_risk_outreach.recommendations import (
@@ -641,16 +644,18 @@ def test_operational_finalization_rejects_superseded_and_rolls_back(
 @pytest.mark.parametrize(
     "change", ["assessment inputs", "operational worklist", "operational model"]
 )
+@pytest.mark.parametrize("append", [False, True])
 def test_operational_finalization_rejects_concurrent_changes(
-    setup_scoring, monkeypatch, change
+    setup_scoring, monkeypatch, change, append
 ):
     paths, records = setup_scoring
     db = paths["db_path"]
     member = int(records[MEMBER_ID].iat[0])
     refresh_operational_worklist(**paths)
     create_case(member, "Contact", db_path=db)
-    pending_id = submit_reassessment(member, {"Sleep_Trouble": 1}, db)
-    pending = get_assessment(pending_id, db)
+    if not append:
+        submit_reassessment(member, {"Sleep_Trouble": 1}, db)
+    original = get_current_assessment(member, db)["assessment"]
     score_members = operational.score_members
     latest_worklist = None
     latest_state = None
@@ -671,14 +676,23 @@ def test_operational_finalization_rejects_concurrent_changes(
 
     monkeypatch.setattr(operational, "score_members", score_with_concurrent_change)
     with pytest.raises(ValueError, match=f"{change} changed during scoring"):
-        finalize_operational_reassessment(pending_id, **paths)
-    assert get_assessment(pending_id, db) == pending
+        if append:
+            submit_operational_reassessment(
+                member,
+                {"Sleep_Trouble": 1},
+                expected_assessment_id=original["assessment_id"],
+                **paths,
+            )
+        else:
+            finalize_operational_reassessment(original["assessment_id"], **paths)
+    assert get_assessment(original["assessment_id"], db) == original
     assert get_current_assessment(member, db) == latest_state
     pd.testing.assert_frame_equal(load_operational_scores(db), latest_worklist)
 
 
+@pytest.mark.parametrize("append", [False, True])
 def test_finalization_checks_artifact_version_under_publication_lock(
-    setup_scoring, monkeypatch
+    setup_scoring, monkeypatch, append
 ):
     paths, records = setup_scoring
     db = paths["db_path"]
@@ -686,8 +700,10 @@ def test_finalization_checks_artifact_version_under_publication_lock(
     refresh_operational_worklist(**paths)
     original = load_operational_scores(db)
     create_case(member, "Contact", db_path=db)
-    pending_id = submit_reassessment(member, {"Sleep_Trouble": 1}, db)
-    pending_state = get_current_assessment(member, db)
+    if not append:
+        submit_reassessment(member, {"Sleep_Trouble": 1}, db)
+    state = get_current_assessment(member, db)
+    history = list_member_history(member, db)
     artifact_model_version = operational.artifact_model_version
 
     def version_with_concurrent_retraining(*args):
@@ -703,8 +719,255 @@ def test_finalization_checks_artifact_version_under_publication_lock(
         operational, "artifact_model_version", version_with_concurrent_retraining
     )
     with pytest.raises(ValueError, match="operational model changed during scoring"):
-        finalize_operational_reassessment(pending_id, **paths)
-    assert get_current_assessment(member, db) == pending_state
+        if append:
+            submit_operational_reassessment(
+                member,
+                {"Sleep_Trouble": 1},
+                expected_assessment_id=state["assessment_id"],
+                **paths,
+            )
+        else:
+            finalize_operational_reassessment(state["assessment_id"], **paths)
+    assert get_current_assessment(member, db) == state
+    assert list_member_history(member, db) == history
+    pd.testing.assert_frame_equal(load_operational_scores(db), original)
+
+
+def test_reassessment_comparison_does_not_create_database(tmp_path):
+    missing = tmp_path / "missing.db"
+    with pytest.raises(ValueError, match="Member 1 was not found"):
+        load_reassessment_comparison(1, missing)
+    assert not missing.exists()
+
+
+def test_manual_submission_rejects_review_of_in_place_finalized_assessment(
+    setup_scoring,
+):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    member = int(records[MEMBER_ID].iat[0])
+    refresh_operational_worklist(**paths)
+    create_case(member, "Contact", db_path=db)
+    assessment_id = submit_reassessment(member, {}, db)
+    reviewed, _ = load_reassessment_comparison(member, db)
+    assert reviewed["scoring_status"] == "PendingScoring"
+
+    finalize_operational_reassessment(assessment_id, **paths)
+    original = load_operational_scores(db)
+    history = list_member_history(member, db)
+    assert get_assessment(assessment_id, db)["scoring_status"] == "Scored"
+    with pytest.raises(ValueError, match="current assessment changed; reload"):
+        submit_operational_reassessment(
+            member,
+            {},
+            expected_assessment_id=reviewed["assessment_id"],
+            expected_scoring_status=reviewed["scoring_status"],
+            **paths,
+        )
+
+    assert list_member_history(member, db) == history
+    pd.testing.assert_frame_equal(load_operational_scores(db), original)
+
+
+def test_manual_submission_preserves_large_peer_provenance(setup_scoring):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    member, peer = map(int, records[MEMBER_ID].iloc[:2])
+    training_member = int(split_dataset(load_from_db(db)).train[MEMBER_ID].iat[0])
+    refresh_operational_worklist(**paths)
+    create_case(member, "Contact", db_path=db)
+    original, _ = load_reassessment_comparison(member, db)
+    # Advance SQLite's next assessment ID beyond the exact float range.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            """INSERT INTO risk_assessments
+               (assessment_id, Member_ID, source, created_at, inputs_json, scoring_status)
+               VALUES (?, ?, 'reassessment', '2026-11-16', ?, 'PendingScoring')""",
+            (2**53, training_member, json.dumps(original["inputs"])),
+        )
+    create_case(peer, "Contact", db_path=db)
+    peer_id = get_current_assessment(peer, db)["assessment_id"]
+    assert peer_id == 2**53 + 1
+
+    scored_id = submit_operational_reassessment(
+        member, {}, expected_assessment_id=original["assessment_id"], **paths
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        saved = conn.execute(
+            """SELECT Member_ID, score_assessment_id, safety_assessment_id
+               FROM operational_scores WHERE Member_ID IN (?, ?)""",
+            (member, peer),
+        ).fetchall()
+        assert not conn.execute(
+            "PRAGMA foreign_key_check(operational_scores)"
+        ).fetchall()
+    assert set(saved) == {(member, scored_id, scored_id), (peer, peer_id, peer_id)}
+
+
+def test_manual_submission_scores_and_preserves_history(setup_scoring):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    published = refresh_operational_worklist(**paths)
+    member = int(published.loc[~published["safety_review_required"], MEMBER_ID].iat[0])
+    unassessed = next(int(value) for value in records[MEMBER_ID] if value != member)
+    training = int(split_dataset(load_from_db(db)).train[MEMBER_ID].iat[0])
+    for invalid, message in (
+        (-1, "was not found"),
+        (training, "outside the operational holdout"),
+        (unassessed, "no saved baseline assessment"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            load_reassessment_comparison(invalid, db)
+        with pytest.raises(ValueError, match=message):
+            submit_operational_reassessment(
+                invalid, {}, expected_assessment_id=1, **paths
+            )
+
+    case_id = create_case(member, "Contact", db_path=db)
+    original_case = get_case(case_id, db)
+    baseline, previous = load_reassessment_comparison(member, db)
+    assert previous is None
+    baseline_id = baseline["assessment_id"]
+    before_submission = load_operational_scores(db)
+    with pytest.raises(ValueError, match="exactly the 50 survey fields"):
+        submit_operational_reassessment(
+            member, {TARGET: 1}, expected_assessment_id=baseline_id, **paths
+        )
+    with pytest.raises(ValueError, match="invalid model input.*Sleep_Trouble"):
+        submit_operational_reassessment(
+            member, {"Sleep_Trouble": 11}, expected_assessment_id=baseline_id, **paths
+        )
+    assert load_reassessment_comparison(member, db) == (baseline, None)
+    pd.testing.assert_frame_equal(load_operational_scores(db), before_submission)
+
+    edits = {"Suicidal_Thoughts": 1}
+    updated = {**baseline["inputs"], **edits}
+    preview = score_operational_member(member, updated, **paths)
+    scored_id = submit_operational_reassessment(
+        member,
+        edits,
+        expected_assessment_id=baseline_id,
+        expected_scoring_status=baseline["scoring_status"],
+        **paths,
+    )
+    scored, previous = load_reassessment_comparison(member, db)
+    assert previous == baseline
+    assert scored["assessment_id"] == scored_id
+    assert scored["inputs"] == updated
+    assert scored["scoring_status"] == "Scored"
+    assert scored["risk_score"] == pytest.approx(preview["risk_score"])
+    for field in (
+        "band_level_priority",
+        "rank_priority",
+        "explanation",
+        *RECOMMENDATION_FIELDS,
+    ):
+        assert scored[field] == preview[field]
+
+    refreshed = load_operational_scores(db)
+    row = refreshed.loc[refreshed[MEMBER_ID].eq(member)].iloc[0]
+    assert len(refreshed) == len(records)
+    assert row["score_assessment_id"] == row["safety_assessment_id"] == scored_id
+    assert not row["inputs_pending_scoring"]
+    assert row["safety_review_required"]
+    assert scored["rank_context"]["cohort_id"] == row["cohort_id"]
+    assert scored["rank_context"]["cohort_size"] == len(records)
+    assert get_case(case_id, db) == original_case
+    with pytest.raises(ValueError, match="current assessment changed"):
+        submit_operational_reassessment(
+            member, edits, expected_assessment_id=baseline_id, **paths
+        )
+    pd.testing.assert_frame_equal(load_operational_scores(db), refreshed)
+
+    unchanged_id = submit_operational_reassessment(
+        member, {}, expected_assessment_id=scored_id, **paths
+    )
+    unchanged, previous = load_reassessment_comparison(member, db)
+    assert unchanged["assessment_id"] == unchanged_id != scored_id
+    assert unchanged["inputs"] == updated
+    assert previous == scored
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        malformed = conn.execute(
+            """INSERT INTO risk_assessments
+               (Member_ID, source, created_at, inputs_json, scoring_status)
+               VALUES (?, 'reassessment', '2026-11-16', ?, 'PendingScoring')""",
+            (member, json.dumps({**updated, "Sleep_Trouble": "unknown"})),
+        ).lastrowid
+        conn.execute(
+            "UPDATE member_assessment_state SET assessment_id=? WHERE Member_ID=?",
+            (malformed, member),
+        )
+    with pytest.raises(ValueError, match="missing saved survey data"):
+        load_reassessment_comparison(member, db)
+
+
+@pytest.mark.parametrize(
+    ("trigger_event", "trigger_condition", "message"),
+    [
+        ("UPDATE ON member_assessment_state", "", "assessment inputs changed"),
+        (
+            "INSERT ON operational_scores",
+            "WHEN NEW.rank_priority=2",
+            "cover the held-out",
+        ),
+    ],
+)
+def test_manual_submission_rolls_back_if_persistence_is_incomplete(
+    setup_scoring, trigger_event, trigger_condition, message
+):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    member = int(records[MEMBER_ID].iat[0])
+    refresh_operational_worklist(**paths)
+    create_case(member, "Contact", db_path=db)
+    original = load_operational_scores(db)
+    history = list_member_history(member, db)
+    state = get_current_assessment(member, db)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            f"""CREATE TRIGGER suppress_write BEFORE {trigger_event} {trigger_condition}
+                BEGIN SELECT RAISE(IGNORE); END"""
+        )
+
+    with pytest.raises(ValueError, match=message):
+        submit_operational_reassessment(
+            member,
+            {"Sleep_Trouble": 1},
+            expected_assessment_id=state["assessment_id"],
+            **paths,
+        )
+    assert list_member_history(member, db) == history
+    assert get_current_assessment(member, db) == state
+    pd.testing.assert_frame_equal(load_operational_scores(db), original)
+
+
+def test_manual_submission_rechecks_holdout_before_publication(
+    setup_scoring, monkeypatch
+):
+    paths, records = setup_scoring
+    db = paths["db_path"]
+    member, peer = map(int, records[MEMBER_ID].iloc[:2])
+    refresh_operational_worklist(**paths)
+    create_case(member, "Contact", db_path=db)
+    original = load_operational_scores(db)
+    state = get_current_assessment(member, db)
+    history = list_member_history(member, db)
+    changed_holdout = set(records[MEMBER_ID]) - {peer}
+
+    with monkeypatch.context() as changed:
+        changed.setattr(
+            operational_scores,
+            "load_operational_member_ids",
+            lambda conn: changed_holdout,
+        )
+        with pytest.raises(ValueError, match="cover the held-out population"):
+            submit_operational_reassessment(
+                member, {}, expected_assessment_id=state["assessment_id"], **paths
+            )
+
+    assert get_current_assessment(member, db) == state
+    assert list_member_history(member, db) == history
     pd.testing.assert_frame_equal(load_operational_scores(db), original)
 
 

@@ -69,25 +69,16 @@ implementation guide.
 | [#37](https://github.com/jonpauljah/mh-risk-outreach/issues/37) | Eligibility, safety, capacity | #35, #36 | [PR #51](https://github.com/jonpauljah/mh-risk-outreach/pull/51) implements both worklists, configurable shared capacity K, and transactional creation checks. |
 | [#38](https://github.com/jonpauljah/mh-risk-outreach/issues/38) | Case lifecycle | #32, #37; #35, #36 | [PR #52](https://github.com/jonpauljah/mh-risk-outreach/pull/52) persists case acceptance, outcomes, and completion. |
 | [#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39) | Worklists and case creation UI | #37, #38 | [PR #53](https://github.com/jonpauljah/mh-risk-outreach/pull/53) adds Safety Review, Standard Outreach, and Active Cases. |
-| [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) | Active case management UI | #38, #39 | Active Cases supports accepting an action, saving an outcome, and completing a case. |
-| [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) | Manual reassessment and demo presets | #34–#38 | Streamlit submission flow and presets are planned. Backend submission and finalization are available from #32 and #35. |
+| [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) | Active case management UI | #38, #39 | [PR #54](https://github.com/jonpauljah/mh-risk-outreach/pull/54) adds action acceptance, outcome recording, and case completion. |
+| [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) | Manual reassessment and demo presets | #34–#40 | Outreach Management supports an atomic scored submission, assessment comparisons, and three editable demo presets. |
 | [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) | Read-only history and comparisons | #38, #39, #41 | Planned. |
 
 ## Remaining Work and Implementation Order
 
-1. Add deliberate manual reassessment in Streamlit (#41).
-2. Add read-only reporting for case and assessment history (#42).
+Add read-only reporting for case and assessment history (#42).
 
 The manager-driven case creation flow requires the sponsor approval
 noted in #37 because the client contract describes a different workflow.
-
-**Issue wording to update:** #41 asks for immediate recalculation and an atomic
-scored submission. The backend saves a new current snapshot as
-`PendingScoring` at submission. A separate scoring operation finalizes it
-and publishes the updated worklist together. The UI and eligibility policy
-must distinguish the latest submitted inputs from the inputs behind the
-published score. See
-[scoring and assessment workflow](architecture-and-workflows.md#risk-scoring-and-assessment-workflow).
 
 ## Milestone Deliverables
 
@@ -96,8 +87,8 @@ published score. See
 - Tests for database relationships and rollback, stable scoring, deterministic
   rules, eligibility and capacity, case transitions, and Streamlit workflows.
 - Demonstrations of first-case baseline creation, a safety exception at capacity,
-  an override and completed case, pending and subsequently scored reassessment,
-  and history with and without a later assessment.
+  an override and completed case, an atomic scored reassessment, a demo
+  preset, and history with and without a later assessment.
 - Updated user guidance, verified results and limitations, and presentation
   material explaining the decisions and demonstration.
 

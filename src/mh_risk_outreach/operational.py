@@ -1,4 +1,4 @@
-"""Score the operational population and calculate read-only candidate ranks."""
+"""Score the operational population and publish scored reassessments."""
 
 import json
 import os
@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from functools import partial
 from sqlite3 import Connection
 from threading import Lock
+from typing import Any
 from uuid import uuid4
 
 import pandas as pd
@@ -22,10 +23,11 @@ from mh_risk_outreach.config import (
     OPERATIONAL_SCOPE as OPERATIONAL_SCOPE,  # noqa: PLC0414
 )
 from mh_risk_outreach.datasets import DatasetSplit
-from mh_risk_outreach.db.assessments import _connect
+from mh_risk_outreach.db.assessments import _connect, _merge_reassessment_inputs
 from mh_risk_outreach.db.operational_scores import (
     NO_WORKLIST,
     AssessmentInputs,
+    PublishedCohort,
     _published_cohort,
     _save_baseline_recommendations,
     assessment_score_payload,
@@ -97,7 +99,7 @@ def refresh_operational_worklist(
     save_operational_scores(
         worklist,
         expected_inputs=assessment_inputs,
-        expected_cohort_id=cohort.cohort_id if cohort else None,
+        expected_cohort=cohort,
         baseline_recommendations=recommendations,
         validate_model=partial(_validate_active_artifact, artifact, artifacts_dir),
         db_path=db_path,
@@ -133,6 +135,85 @@ def finalize_operational_reassessment(
     )
     if pending is None:
         raise ValueError("assessment must be the current pending reassessment")
+    _publish_reassessment(
+        pending,
+        split,
+        assessment_inputs,
+        cohort,
+        append=False,
+        recommendation_rules=recommendation_rules,
+        supplied={
+            "recommendation_action": recommendation_action,
+            "recommendation_reason": recommendation_reason,
+            "recommendation_rule_version": recommendation_rule_version,
+        },
+        db_path=db_path,
+        artifacts_dir=artifacts_dir,
+    )
+
+
+def submit_operational_reassessment(
+    member_id: int,
+    edits: dict[str, Any],
+    *,
+    expected_assessment_id: int,
+    expected_scoring_status: str | None = None,
+    db_path: str = DEFAULT_DB_PATH,
+    artifacts_dir: str = DEFAULT_ARTIFACTS_DIR,
+) -> int:
+    """Append a scored snapshot and publish its cohort in the same transaction.
+
+    A reviewed status also guards against legacy scoring that keeps the same ID.
+    """
+    split, assessment_inputs, cohort = load_operational_inputs(
+        db_path, require_current_population=True
+    )
+    if member_id not in set(split.evaluation[MEMBER_ID]):
+        if member_id not in set(split.train[MEMBER_ID]):
+            raise ValueError(f"Member {member_id} was not found.")
+        raise ValueError(f"Member {member_id} is outside the operational holdout.")
+    current = next(
+        (
+            assessment
+            for assessment in assessment_inputs
+            if assessment.member_id == member_id
+        ),
+        None,
+    )
+    if current is None:
+        raise ValueError(
+            f"Member {member_id} has no saved baseline assessment. "
+            "The first outreach case saves the baseline."
+        )
+    if current.current_id != expected_assessment_id or (
+        expected_scoring_status is not None
+        and current.status != expected_scoring_status
+    ):
+        raise ValueError("current assessment changed; reload the member before saving")
+    inputs = _merge_reassessment_inputs(current.current_inputs, edits)
+    return _publish_reassessment(
+        current._replace(current_inputs=json.dumps(inputs, sort_keys=True)),
+        split,
+        assessment_inputs,
+        cohort,
+        append=True,
+        db_path=db_path,
+        artifacts_dir=artifacts_dir,
+    )
+
+
+def _publish_reassessment(
+    candidate: AssessmentInputs,
+    split: DatasetSplit,
+    assessment_inputs: list[AssessmentInputs],
+    cohort: PublishedCohort | None,
+    *,
+    append: bool,
+    db_path: str,
+    artifacts_dir: str,
+    recommendation_rules: RecommendationRules = DEFAULT_RECOMMENDATION_RULES,
+    supplied: dict[str, str | None] | None = None,
+) -> int:
     if cohort is None:
         raise ValueError(NO_WORKLIST)
     model = operational_model_name()
@@ -143,10 +224,20 @@ def finalize_operational_reassessment(
             "operational model changed; refresh scoring with --operational"
         )
     artifact = load_scoring_artifact(model, artifacts_dir, version=cohort.model_version)
-    worklist, recommendations, contributions = _build_operational_worklist(
-        split, assessment_inputs, artifact, pending=pending
+    # Use the existing ID until publication assigns the new snapshot's ID.
+    scored = candidate._replace(
+        status="Scored",
+        scored_id=candidate.current_id,
+        scored_inputs=candidate.current_inputs,
     )
-    row = worklist.loc[worklist[MEMBER_ID].eq(pending.member_id)].iloc[0]
+    projected = [
+        scored if assessment.member_id == candidate.member_id else assessment
+        for assessment in assessment_inputs
+    ]
+    worklist, recommendations, contributions = _build_operational_worklist(
+        split, projected, artifact, contribution_member_id=candidate.member_id
+    )
+    row = worklist.loc[worklist[MEMBER_ID].eq(candidate.member_id)].iloc[0]
     result = assessment_score_payload(
         row,
         cohort_id=str(row["cohort_id"]),
@@ -155,28 +246,26 @@ def finalize_operational_reassessment(
     )
     result.update(
         recommend_action(
-            json.loads(pending.current_inputs),
+            json.loads(candidate.current_inputs),
             contributions,
             rules=recommendation_rules,
         )
     )
-    supplied = {
-        "recommendation_action": recommendation_action,
-        "recommendation_reason": recommendation_reason,
-        "recommendation_rule_version": recommendation_rule_version,
-    }
-    for field, value in supplied.items():
+    for field, value in (supplied or {}).items():
         if value is not None and value != result[field]:
             raise ValueError(f"{field} disagrees with the generated recommendation")
-    save_operational_scores(
+    assessment_id = save_operational_scores(
         worklist,
         expected_inputs=assessment_inputs,
-        expected_cohort_id=cohort.cohort_id,
+        expected_cohort=cohort,
         baseline_recommendations=recommendations,
-        reassessment=(assessment_id, result),
+        reassessment=None if append else (candidate.current_id, result),
+        new_reassessment=(candidate, result) if append else None,
         validate_model=partial(_validate_active_artifact, artifact, artifacts_dir),
         db_path=db_path,
     )
+    assert assessment_id is not None
+    return assessment_id
 
 
 def _build_operational_worklist(
@@ -184,7 +273,7 @@ def _build_operational_worklist(
     assessment_inputs: list[AssessmentInputs],
     artifact: ScoringArtifact,
     *,
-    pending: AssessmentInputs | None = None,
+    contribution_member_id: int | None = None,
 ) -> tuple[pd.DataFrame, dict[int, Recommendation], dict[str, float] | None]:
     if split.evaluation.empty:
         raise ValueError(
@@ -196,12 +285,7 @@ def _build_operational_worklist(
         member_id = assessment.member_id
         if member_id not in members.index:
             continue
-        is_finalizing = (
-            pending is not None and assessment.current_id == pending.current_id
-        )
-        scored_inputs = (
-            assessment.current_inputs if is_finalizing else assessment.scored_inputs
-        )
+        scored_inputs = assessment.scored_inputs
         if scored_inputs is not None:
             stored_inputs = json.loads(scored_inputs)
             members.loc[member_id, FEATURES] = [
@@ -213,9 +297,9 @@ def _build_operational_worklist(
             latest_inputs[name] for name in CRITICAL_INDICATORS
         ]
         provenance[member_id] = (
-            assessment.current_id if is_finalizing else assessment.scored_id,
+            assessment.scored_id,
             assessment.current_id,
-            assessment.status == "PendingScoring" and not is_finalizing,
+            assessment.status == "PendingScoring",
         )
 
     baseline_ids = set(members.index) - provenance.keys()
@@ -223,7 +307,7 @@ def _build_operational_worklist(
         members.reset_index(drop=True),
         artifact,
         background=split.train,
-        contributions_for_member=pending.member_id if pending is not None else None,
+        contributions_for_member=contribution_member_id,
         contributions_for_members=baseline_ids,
     )
     contributions = (
@@ -239,13 +323,21 @@ def _build_operational_worklist(
         "safety_assessment_id",
         "inputs_pending_scoring",
     ]
+    # Float inference for missing values would round large SQLite IDs.
     worklist[source_columns] = pd.DataFrame(
         [
             provenance.get(member_id, (None, None, False))
             for member_id in worklist[MEMBER_ID]
         ],
         columns=source_columns,
-    ).astype({"score_assessment_id": "Int64", "safety_assessment_id": "Int64"})
+        dtype=object,
+    ).astype(
+        {
+            "score_assessment_id": "Int64",
+            "safety_assessment_id": "Int64",
+            "inputs_pending_scoring": bool,
+        }
+    )
     worklist["operational_model_name"] = artifact.model_name
     worklist["cohort_id"] = uuid4().hex
     worklist["calculated_at"] = datetime.now(UTC).isoformat()
@@ -253,7 +345,9 @@ def _build_operational_worklist(
     return (
         worklist,
         recommendations,
-        contributions.get(pending.member_id) if pending else None,
+        contributions.get(contribution_member_id)
+        if contribution_member_id is not None
+        else None,
     )
 
 

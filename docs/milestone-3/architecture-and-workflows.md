@@ -73,29 +73,24 @@ flags from model predictors and reevaluated all three models.
    first case creation, the persistence API saves the baseline, current
    reference, and case in one transaction. It uses a supplied score or
    copies the member's row from the published worklist.
-4. A manual reassessment appends a full input snapshot, advances the current
-   reference, and stays `PendingScoring` until finalized. A refresh uses prior
-   scored inputs for the model and the pending inputs for safety flags.
-   Earlier pending snapshots remain in history when superseded.
-5. The explicit backend scoring operation finalizes the latest pending
-   assessment and publishes an updated 2,000-member worklist in the same
-   transaction. The assessment archives the row's score, explanation, band,
-   rank, cohort and model metadata, and the generated recommendation. An unused
-   scored current assessment with a matching stored action can supply a later case.
-   Subsequent refreshes leave those historical snapshots intact. Training,
-   evaluation, and membership continue to read the original imported survey.
-
-[#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) currently
-describes immediate recalculation and atomic scored submission. The
-implemented persistence contract separates submission from finalization.
-The planned UI and eligibility policy need to show the pending inputs,
-the last scored result, and any current safety flags.
+4. A manager submits a manual reassessment for a held-out member with a
+   baseline. The scorer uses the revised inputs and current operational
+   artifact to calculate the new score, band, rank, SHAP explanation and
+   recommendation. One transaction appends the scored snapshot and cohort
+   context, advances the current reference, and publishes the updated
+   worklist. A failed calculation or write leaves all three as they were.
+5. Existing backend callers can still save and explicitly finalize
+   `PendingScoring` snapshots. During pending scoring, a population refresh
+   uses the prior scored inputs for the model and pending inputs for safety
+   flags. Earlier snapshots stay in history. An unused scored current
+   assessment with a matching stored action can supply a later case.
+   Training, evaluation and membership use the original imported survey.
 
 ## NBA Recommendation Workflow
 
 Operational preview returns one action, reason, and rule version alongside the
 score. Operational scoring prepares first-case recommendations from the
-saved `patients` snapshot. Reassessment finalization uses the pending
+saved `patients` snapshot. A scored reassessment uses the updated survey
 snapshot and the same model run for scoring and recommendation. It archives
 the recommendation in the assessment, and later cases copy it from their
 originating assessment.
@@ -201,7 +196,7 @@ scores and start the app.
 | --- | --- |
 | Safety Review / Standard Outreach | Review current context, recommendations, and shared capacity. Submit the selected members in a single batch from either worklist. |
 | Active Cases | List Pending and Accepted cases. **Update Case** shows the original recommendation and linked assessment. Accept the recommendation or a justified alternative, save an outcome, and complete the case after reviewing the saved outcome. Each successful change refreshes the active list and capacity. |
-| Manual reassessment | [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) adds validated edits, demo presets, pending status, and before/after context. |
+| Reassess Member | Look up an exact Member ID, edit and explicitly save updated survey responses, and compare the saved assessments. Demo preview fills the same fields from three synthetic scenarios without affecting eligibility. |
 | History & Reporting | [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) adds a read-only overview, completed case search, and member assessment comparisons. |
 
 ## Testing and Integration
