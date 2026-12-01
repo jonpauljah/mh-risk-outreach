@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,16 +11,19 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from mh_risk_outreach import config, operational, outreach_policy
+from mh_risk_outreach.db import outreach
 from mh_risk_outreach.db.assessments import finalize_scoring, submit_reassessment
 from mh_risk_outreach.db.outreach import (
+    CASE_OUTCOMES,
     accept_case,
     complete_case,
     list_active_cases,
     list_member_history,
     record_case_outcome,
+    select_case_action,
 )
 from mh_risk_outreach.db.repository import save_records
-from mh_risk_outreach.recommendations import recommend_action
+from mh_risk_outreach.recommendations import OUTREACH_ACTIONS, recommend_action
 
 UI = Path(__file__).resolve().parents[2] / "src" / "mh_risk_outreach" / "ui"
 PAGE = UI / "pages" / "3_Outreach_management.py"
@@ -88,6 +92,13 @@ def _metrics(at: AppTest) -> dict[str, str]:
     return {metric.label: metric.value for metric in at.metric}
 
 
+def _open_case(at: AppTest, case_id: int):
+    at.tabs[2].selectbox[0].select(case_id).run()
+    _button(at.tabs[2], "Update Case").click().run()
+    assert not at.exception
+    return at.tabs[2]
+
+
 def test_page_is_in_navigation_and_shows_empty_states(db_path):
     at = AppTest.from_file(UI / "app.py").run()
     at.switch_page("pages/3_Outreach_management.py").run()
@@ -108,7 +119,10 @@ def test_page_is_in_navigation_and_shows_empty_states(db_path):
     assert not Path(db_path).exists()
 
 
-def test_create_selected_cases_and_refresh_through_lifecycle(scored_db, monkeypatch):
+@pytest.mark.parametrize("outcome", CASE_OUTCOMES)
+def test_create_selected_cases_and_refresh_through_lifecycle(
+    scored_db, monkeypatch, outcome
+):
     monkeypatch.setenv(config.OUTREACH_CAPACITY_ENV, "3")
     at = _page().run()
     safety, standard, _ = at.tabs
@@ -150,21 +164,172 @@ def test_create_selected_cases_and_refresh_through_lifecycle(scored_db, monkeypa
 
     first = cases[0]
     case_id = first["case_id"]
-    accept_case(case_id, scored_db, expected_action=first["recommended_action"])
-    _button(at, "Refresh outreach").click().run()
-    active = at.tabs[2]
-    assert active.dataframe[0].value["Status"].tolist() == ["Accepted", "Pending"]
-    active.selectbox[0].select(case_id).run()
-    _button(at.tabs[2], "Update Case").click().run()
-    assert at.tabs[2].subheader[0].value == f"Case {case_id} · Member 13"
-
-    record_case_outcome(case_id, "Reached — engaged", scored_db)
-    complete_case(case_id, scored_db, expected_outcome="Reached — engaged")
-    _button(at, "Refresh outreach").click().run()
+    active = _open_case(at, case_id)
+    assert active.subheader[0].value == f"Case {case_id} · Member 13"
+    assert f"Assessment {first['assessment_id']}" in active.markdown[0].value
+    context = {item.value for item in active.text}
+    assert f"Original recommendation · {first['recommended_action']}" in context
+    assert f"Recommendation reason · {first['recommendation_reason']}" in context
+    assert "Risk score (0–100) · 98.0" in context
+    assert "Complete Case" not in [button.label for button in active.button]
+    assert active.selectbox[0].value == first["recommended_action"]
+    _button(active, "Accept Case").click().run()
     assert not at.exception
+    assert at.session_state["outreach_tab"] == "Active Cases"
+    assert at.tabs[2].success[0].value == f"Accepted case {case_id}."
+    assert at.tabs[2].dataframe[0].value["Status"].tolist() == ["Accepted", "Pending"]
+    accepted, other = list_active_cases(scored_db)
+    assert other == cases[1]
+    assert accepted["accepted_action"] == first["recommended_action"]
+    assert accepted["recommended_action"] == first["recommended_action"]
+    assert accepted["recommendation_reason"] == first["recommendation_reason"]
+    assert accepted["override_justification"] is None
+    assert datetime.fromisoformat(accepted["accepted_at"]).tzinfo is not None
+
+    active = _open_case(at, case_id)
+    assert _button(active, "Complete Case").disabled
+    assert active.selectbox[0].label == "Outreach outcome"
+    assert tuple(active.selectbox[0].options) == CASE_OUTCOMES
+    _button(active, "Save Outcome").click().run()
+    assert not at.exception
+    active = at.tabs[2]
+    assert active.error[0].value == "Choose an outreach outcome before saving."
+    assert _button(active, "Complete Case").disabled
+    assert list_active_cases(scored_db) == [accepted, other]
+    active.selectbox[0].select(outcome)
+    _button(active, "Save Outcome").click().run()
+    assert not at.exception
+    assert at.session_state["outreach_tab"] == "Active Cases"
+    assert at.tabs[2].success[0].value == f"Saved outcome for case {case_id}."
+    saved, other = list_active_cases(scored_db)
+    assert saved["status"] == "Accepted"
+    assert saved["outcome"] == outcome
+    assert datetime.fromisoformat(saved["outcome_recorded_at"]).tzinfo is not None
+    assert saved["completed_at"] is None
+    assert other == cases[1]
+    assert _metrics(at)["Remaining standard slots"] == "1"
+
+    at = _page().run()
+    active = _open_case(at, case_id)
+    assert active.selectbox[0].value == outcome
+    assert not _button(active, "Complete Case").disabled
+    active.selectbox[0].select(
+        next(option for option in CASE_OUTCOMES if option != outcome)
+    )
+    _button(active, "Complete Case").click().run()
+    assert not at.exception
+    assert at.session_state["outreach_tab"] == "Active Cases"
+    assert at.tabs[2].success[0].value == f"Completed case {case_id}."
     assert _metrics(at)["Remaining standard slots"] == "2"
     assert at.tabs[2].dataframe[0].value["Member ID"].tolist() == [16]
-    assert list_member_history(13, scored_db)["cases"][0]["status"] == "Completed"
+    completed = list_member_history(13, scored_db)["cases"][0]
+    assert completed["status"] == "Completed"
+    assert completed["outcome"] == outcome
+    assert completed["outcome_recorded_at"] == saved["outcome_recorded_at"]
+    assert datetime.fromisoformat(completed["completed_at"]).tzinfo is not None
+    fresh = _page().run()
+    assert not fresh.exception
+    assert fresh.tabs[2].dataframe[0].value["Member ID"].tolist() == [16]
+    assert _metrics(fresh)["Remaining standard slots"] == "2"
+
+
+def test_override_requires_nonblank_justification_and_preserves_proposal(scored_db):
+    policy = outreach_policy.OutreachPolicy(2, db_path=scored_db)
+    case_id = policy.create_case(policy.worklists().standard_outreach[0])
+    original = list_active_cases(scored_db)[0]
+    recommended = original["recommended_action"]
+    override = next(action for action in OUTREACH_ACTIONS[1:] if action != recommended)
+    at = _page().run()
+    active = _open_case(at, case_id)
+    assert active.selectbox[0].label == "Action to accept"
+    active.selectbox[0].select(override)
+    active.text_area[0].set_value("   ")
+    _button(active, "Accept Case").click().run()
+
+    assert not at.exception
+    assert any("justification" in item.value.lower() for item in at.error)
+    assert list_active_cases(scored_db) == [original]
+    assert at.tabs[2].subheader[0].value == f"Case {case_id} · Member 13"
+    justification = "Member requested a different kind of follow-up."
+    active = at.tabs[2]
+    active.selectbox[0].select(override)
+    assert active.text_area[0].label == "Override justification"
+    active.text_area[0].set_value(f"  {justification}  ")
+    _button(active, "Accept Case").click().run()
+
+    assert not at.exception
+    accepted = list_active_cases(scored_db)[0]
+    assert accepted["status"] == "Accepted"
+    assert accepted["accepted_action"] == accepted["selected_action"] == override
+    assert accepted["override_justification"] == justification
+    assert accepted["recommended_action"] == recommended
+    assert accepted["recommendation_reason"] == original["recommendation_reason"]
+    fresh = _page().run()
+    active = _open_case(fresh, case_id)
+    context = {item.value for item in active.text}
+    assert f"Original recommendation · {recommended}" in context
+    assert f"Accepted action · {override}" in context
+    assert f"Saved override justification · {justification}" in context
+
+
+def test_accept_retains_previously_selected_outreach_action(scored_db):
+    policy = outreach_policy.OutreachPolicy(2, db_path=scored_db)
+    case_id = policy.create_case(policy.worklists().standard_outreach[0])
+    original = list_active_cases(scored_db)[0]
+    action = "Legacy follow-up action"
+    justification = "Follow-up already agreed with the member."
+    assert action not in OUTREACH_ACTIONS
+    select_case_action(case_id, action, scored_db, justification=justification)
+
+    at = _page().run()
+    active = _open_case(at, case_id)
+    assert active.selectbox[0].value == action
+    assert active.text_area[0].value == justification
+    _button(active, "Accept Case").click().run()
+
+    assert not at.exception
+    assert at.tabs[2].success[0].value == f"Accepted case {case_id}."
+    accepted = list_active_cases(scored_db)[0]
+    assert accepted["status"] == "Accepted"
+    assert accepted["accepted_action"] == accepted["selected_action"] == action
+    assert accepted["override_justification"] == justification
+    assert accepted["recommended_action"] == original["recommended_action"]
+
+
+@pytest.mark.parametrize("new_outcome", ["Reached — engaged", "Not reached"])
+def test_stale_completion_requires_reviewing_current_outcome(
+    scored_db, monkeypatch, new_outcome
+):
+    policy = outreach_policy.OutreachPolicy(2, db_path=scored_db)
+    case_id = policy.create_case(policy.worklists().standard_outreach[0])
+    case = list_active_cases(scored_db)[0]
+    accept_case(case_id, scored_db, expected_action=case["recommended_action"])
+    first_recorded_at = "2026-11-16T12:00:00+00:00"
+    monkeypatch.setattr(outreach, "_now", lambda: first_recorded_at)
+    record_case_outcome(case_id, "Not reached", scored_db)
+    at = _page().run()
+    active = _open_case(at, case_id)
+    assert active.selectbox[0].value == "Not reached"
+
+    new_recorded_at = "2026-11-16T13:00:00+00:00"
+    monkeypatch.setattr(outreach, "_now", lambda: new_recorded_at)
+    record_case_outcome(case_id, new_outcome, scored_db)
+    _button(active, "Complete Case").click().run()
+
+    assert not at.exception
+    assert at.session_state["outreach_tab"] == "Active Cases"
+    assert any("outcome changed" in item.value.lower() for item in at.error)
+    active = at.tabs[2]
+    assert active.subheader[0].value == f"Case {case_id} · Member 13"
+    case = list_active_cases(scored_db)[0]
+    assert case["status"] == "Accepted"
+    assert case["outcome"] == new_outcome
+    assert case["outcome_recorded_at"] == new_recorded_at
+    assert case["completed_at"] is None
+    context = {item.value for item in active.text}
+    assert f"Saved outcome · {new_outcome}" in context
+    assert f"Outcome recorded at · {new_recorded_at}" in context
+    assert _metrics(at)["Remaining standard slots"] == "1"
 
 
 def test_safety_can_be_selected_at_full_capacity_and_pending_flags_stay_visible(

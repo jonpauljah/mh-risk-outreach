@@ -168,19 +168,24 @@ Pass the action and justification shown during review as `expected_action`
 and `expected_justification` to `accept_case()`. If no action has been selected,
 the action for review is the original recommendation. Acceptance compares
 both values under the write lock and clears any outcome left on a Pending
-case by an older version.
+case by an older version. The Streamlit form passes the submitted action and
+justification as the optional `decision` so SQLite applies the choice and
+acceptance in the same transaction. A previously saved action remains available
+on that Pending case even if it falls outside the current action list.
 The original assessment link, recommendation, explanation, rule version, and
 model version stay available for comparison.
 
 `record_case_outcome()` saves one outcome while Accepted. The manager can
-correct it before completion. Supported values are **Not reached**,
-**Reached — declined**, **Reached — engaged**, and **Referral completed**.
+correct it before completion. Streamlit passes the previously reviewed outcome
+and timestamp to guard against overwriting a newer decision. Supported values
+are **Not reached**, **Reached — declined**, **Reached — engaged**, and
+**Referral completed**.
 Pass the outcome shown during review as `expected_outcome` to `complete_case()`.
-Completion checks it against the saved outcome under the write lock and freezes
-the case decisions. If a reviewed value has changed, refresh the case and
-review it again before submitting. SQLite stores UTC timestamps for acceptance,
-outcome recording, and completion. Invalid decisions leave the stored case
-unchanged.
+Streamlit also passes `expected_outcome_recorded_at`. Completion checks the
+reviewed values under the write lock and freezes the case decisions. If a
+reviewed value has changed, refresh the case and review it again before
+submitting. SQLite stores UTC timestamps for acceptance, outcome recording,
+and completion. Invalid decisions leave the stored case unchanged.
 
 `list_active_cases()` returns Pending and Accepted cases. `list_member_history()`
 includes Completed cases after their capacity slots are released. Reassessment
@@ -195,7 +200,7 @@ scores and start the app.
 | View | Workflow |
 | --- | --- |
 | Safety Review / Standard Outreach | Review current context, recommendations, and shared capacity. Submit the selected members in a single batch from either worklist. |
-| Active Cases | List Pending and Accepted cases. **Update Case** opens the selected case's details. [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) adds the lifecycle controls. |
+| Active Cases | List Pending and Accepted cases. **Update Case** shows the original recommendation and linked assessment. Accept the recommendation or a justified alternative, save an outcome, and complete the case after reviewing the saved outcome. Each successful change refreshes the active list and capacity. |
 | Manual reassessment | [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) adds validated edits, demo presets, pending status, and before/after context. |
 | History & Reporting | [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) adds a read-only overview, completed case search, and member assessment comparisons. |
 
