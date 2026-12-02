@@ -186,6 +186,15 @@ and completion. Invalid decisions leave the stored case unchanged.
 includes Completed cases after their capacity slots are released. Reassessment
 and case completion are independent operations.
 
+`db/reporting.py` serves History & Reporting. It opens SQLite with
+`mode=ro`, so a report cannot create the database file, add the schema, or
+change a record. A missing database or table reads as empty history. A case's
+next reassessment is the member's first manual reassessment with a higher
+assessment ID than the case's own. This is the same ordering that
+repeat-outreach eligibility uses, so a reassessment saved while the case was
+still active counts. A reassessment awaiting scoring is listed as not scored
+rather than given a score.
+
 ## Streamlit Workflows
 
 Outreach Management is available alongside model evaluation and risk scoring.
@@ -197,7 +206,7 @@ scores and start the app.
 | Safety Review / Standard Outreach | Review current context, recommendations, and shared capacity. Submit the selected members in a single batch from either worklist. |
 | Active Cases | List Pending and Accepted cases. **Update Case** shows the original recommendation and linked assessment. Accept the recommendation or a justified alternative, save an outcome, and complete the case after reviewing the saved outcome. Each successful change refreshes the active list and capacity. |
 | Reassess Member | Look up an exact Member ID, edit and explicitly save updated survey responses, and compare the saved assessments. Demo preview fills the same fields from three synthetic scenarios without affecting eligibility. |
-| History & Reporting | [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) adds a read-only overview, completed case search, and member assessment comparisons. |
+| History & Reporting | Read-only. **Overview** shows completed-case and outcome counts, manual reassessments, completed cases without a later reassessment, and recent completions. **Completed Cases** searches by Member ID, Case ID, or outcome and shows the original and accepted action, outcome, and assessment context. **Member History & Comparison** looks up an exact Member ID, lists every case and assessment, and compares the baseline with a later assessment, including changed survey responses. |
 
 ## Testing and Integration
 

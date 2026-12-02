@@ -185,23 +185,42 @@
    Demo edits stay in the preview. Returning to manual entry reloads the
    saved responses.
 
-9. Run the baseline test:
+9. Open the **History & Reporting** tab in Outreach Management. It is
+   read-only and has three views:
 
-   ```bash
-   uv run pytest
-   ```
+   - **Overview** shows the number of completed cases, the count for each
+     recorded outcome, manual reassessments, completed cases without a later
+     reassessment, and the ten most recent completions.
+   - **Completed Cases** searches completed cases by Member ID, Case ID, or
+     recorded outcome. Choose a result to see the original recommendation,
+     accepted action, override justification, outcome, originating
+     assessment, and next reassessment.
+   - **Member History & Comparison** looks up an exact Member ID and lists
+     every case and assessment for that member. It compares the baseline
+     with a later assessment and lists the survey responses that changed.
 
-   The pre-push hook runs the test suite without coverage to keep routine checks
-   lightweight. Generate coverage reports manually when needed:
+   A recorded outcome describes the outreach contact only. It does not show
+   that engagement succeeded or that risk changed. When no reassessment
+   follows a case, the tab says so and shows no later score. Reports open
+   SQLite read-only, so viewing them never changes stored records.
 
-   ```bash
-   uv run pytest --cov=mh_risk_outreach --cov-report=term-missing --cov-report=html
-   ```
+10. Run the baseline test:
 
-   The suite includes a test that `main()` launches the Streamlit display.
-   See [project structure](docs/milestone-1/project-structure.md) for module responsibilities.
+    ```bash
+    uv run pytest
+    ```
 
-   See [development dependency commands](docs/dependencies/dev-dependencies.md#local-commands) for linting, formatting, type checking, and testing.
+    The pre-push hook runs the test suite without coverage to keep routine checks
+    lightweight. Generate coverage reports manually when needed:
+
+    ```bash
+    uv run pytest --cov=mh_risk_outreach --cov-report=term-missing --cov-report=html
+    ```
+
+    The suite includes a test that `main()` launches the Streamlit display.
+    See [project structure](docs/milestone-1/project-structure.md) for module responsibilities.
+
+    See [development dependency commands](docs/dependencies/dev-dependencies.md#local-commands) for linting, formatting, type checking, and testing.
 
 8. Initialize the pre-push hooks:
 
