@@ -1,8 +1,10 @@
 # Milestone 3 — Technical Architecture and Operational Workflows
 
-This document describes the operational scoring and persistence already
-available, along with the remaining Milestone 3 workflow. See the
-[project plan](README.md) for implementation order.
+This document describes the implemented Milestone 3 architecture: operational
+scoring, assessment and case persistence, the outreach workflow, and
+reporting. See the [project plan](README.md) for the issue and pull request
+behind each part, and [verification results](verification.md) for how it was
+checked end to end.
 
 ## System Architecture
 
@@ -19,13 +21,17 @@ documentation for details.
 
 | Component | Responsibility and status |
 | --- | --- |
-| `patients` and `<model>_scores` | Existing source records and replaceable model results; merged [#44](https://github.com/jonpauljah/mh-risk-outreach/pull/44) protects populated imports. |
-| `risk_assessments` | Historical input and scoring snapshots. [PR #45](https://github.com/jonpauljah/mh-risk-outreach/pull/45) implemented storage. |
-| `member_assessment_state` | Reference to the latest submitted assessment, potentially pending. PR #45 implemented this table. |
-| `outreach_cases` | Case, originating assessment, recommendation, decisions, and outcome. PR #45 implemented storage. |
-| Scoring | [#34](https://github.com/jonpauljah/mh-risk-outreach/issues/34) provides the operational worklist, saved boundaries, and assessment score payloads. [#35](https://github.com/jonpauljah/mh-risk-outreach/issues/35) connects scoring and assessment persistence for first-case baselines and explicit reassessment finalization. |
-| NBA and eligibility | [#36](https://github.com/jonpauljah/mh-risk-outreach/issues/36) provides versioned recommendations with safety precedence. [#37](https://github.com/jonpauljah/mh-risk-outreach/issues/37) supplies safety routing, worklists, and transactional eligibility checks. |
-| Case lifecycle and UI | [#38](https://github.com/jonpauljah/mh-risk-outreach/issues/38) provides the lifecycle service. [#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39) adds the worklists and case creation UI. |
+| `patients` and `<model>_scores` | Imported source records and replaceable model comparison results. [PR #44](https://github.com/jonpauljah/mh-risk-outreach/pull/44) skips any import into a populated table. |
+| `risk_assessments` | Append-only input and scoring snapshots (baseline and reassessments). [PR #45](https://github.com/jonpauljah/mh-risk-outreach/pull/45). |
+| `member_assessment_state` | Reference to each member's latest submitted assessment, which may be pending. PR #45. |
+| `outreach_cases` | Case, originating assessment, recommendation, decisions, and outcome. PR #45. |
+| `operational_scores` and `operational_recommendations` | The published 2,000-member worklist and its first-case recommendations for one model version and cohort. [#34](https://github.com/jonpauljah/mh-risk-outreach/issues/34), [#35](https://github.com/jonpauljah/mh-risk-outreach/issues/35), [#36](https://github.com/jonpauljah/mh-risk-outreach/issues/36). |
+| `operational.py` | Scores the population and saves scored reassessments with frozen bands and SHAP explanations. |
+| `recommendations.py` | Versioned Next Best Action rules with safety precedence ([#36](https://github.com/jonpauljah/mh-risk-outreach/issues/36)). |
+| `outreach_policy.py` | Safety and standard worklists, shared capacity K, and transactional case creation ([#37](https://github.com/jonpauljah/mh-risk-outreach/issues/37)). |
+| `db/outreach.py` | Case lifecycle: accept, record outcome, complete ([#38](https://github.com/jonpauljah/mh-risk-outreach/issues/38)). |
+| `db/reporting.py` | Read-only history and reporting queries ([#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42)). |
+| `ui/pages/3_Outreach_management.py`, `ui/reassessment.py`, `ui/history.py` | Streamlit worklists, case form, reassessment, and History & Reporting ([#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39)–[#43](https://github.com/jonpauljah/mh-risk-outreach/issues/43)). |
 
 ```mermaid
 flowchart LR
@@ -53,9 +59,10 @@ flowchart LR
     U --> A
 ```
 
-The diagram includes planned integrations with operational scoring. Merged
-[PR #46](https://github.com/jonpauljah/mh-risk-outreach/pull/46) removed safety
-flags from model predictors and reevaluated all three models.
+Every path in the diagram is implemented. Safety flags are not model inputs
+([PR #46](https://github.com/jonpauljah/mh-risk-outreach/pull/46)). They are
+read directly from the latest member inputs for Safety Review and contact
+order.
 
 ## Risk Scoring and Assessment Workflow
 
@@ -199,16 +206,25 @@ rather than given a score.
 
 Outreach Management is available alongside model evaluation and risk scoring.
 Use the [getting-started guide](../../getting-started.md) to publish operational
-scores and start the app.
+scores and start the app. The page opens with a collapsible **How to use this
+page, step by step** guide. Each worklist and the Active Cases list state what
+to select and click, and each case shows its next step. The
+[user guide](user-guide.md) covers every screen.
 
 | View | Workflow |
 | --- | --- |
 | Safety Review / Standard Outreach | Review current context, recommendations, and shared capacity. Submit the selected members in a single batch from either worklist. |
-| Active Cases | List Pending and Accepted cases. **Update Case** shows the original recommendation and linked assessment. Accept the recommendation or a justified alternative, save an outcome, and complete the case after reviewing the saved outcome. Each successful change refreshes the active list and capacity. |
-| Reassess Member | Look up an exact Member ID, edit and explicitly save updated survey responses, and compare the saved assessments. Demo preview fills the same fields from three synthetic scenarios without affecting eligibility. |
-| History & Reporting | Read-only. **Overview** shows completed-case and outcome counts, manual reassessments, completed cases without a later reassessment, and recent completions. **Completed Cases** searches by Member ID, Case ID, or outcome and shows the original and accepted action, outcome, and assessment context. **Member History & Comparison** looks up an exact Member ID, lists every case and assessment, and compares the baseline with a later assessment, including changed survey responses. |
+| Active Cases | List Pending and Accepted cases with each case's next step and its risk at creation. **Update Case** shows the original recommendation and linked assessment. Accept the recommendation or a justified alternative, save an outcome, and complete the case after reviewing the saved outcome. Each successful change refreshes the active list and capacity. |
+| Reassess Member | Look up an exact Member ID, edit and explicitly save updated survey responses, and compare the saved assessments. The **Risk change** summary shows the new score with its change from the previous score, the new and previous band and contact rank, the recommendation before and after, and the changed responses. All fields stay available in an expander. Demo preview fills the same fields from three synthetic scenarios without affecting eligibility. |
+| History & Reporting | Read-only. **Overview** shows completed-case and outcome counts, manual reassessments, completed cases without a later reassessment, and recent completions. **Completed Cases** searches by Member ID, Case ID, or outcome and shows the original and accepted action, outcome, and assessment context. **Member History & Comparison** looks up an exact Member ID, lists every case and every assessment with its change from the previous score, and compares the baseline with a later assessment in the same **Risk change** summary, including changed survey responses. |
 
 ## Testing and Integration
+
+Unit tests in `tests/unit` cover each component with small fixtures.
+`tests/integration/test_milestone3_end_to_end.py` runs the whole system on the
+approved 10,000-row dataset with no mocks. The
+[verification results](verification.md) map each #43 requirement to its
+evidence. Together they:
 
 - Check SQLite foreign keys, immutable history, duplicate prevention, atomic
   baseline/case creation, reassessment pointer updates, and rollback.

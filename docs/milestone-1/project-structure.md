@@ -1,5 +1,9 @@
 # Project structure
 
+> This page records the Milestone 1 scaffold. Scoring, outreach, and
+> reporting modules added since then are listed in the
+> [Milestone 3 architecture](../milestone-3/architecture-and-workflows.md#system-architecture).
+
 Milestone 1 will ingest a healthcare CSV through a Python ETL pipeline, store
 member records and relevant features in SQLite, and display the SQL records in
 a lightweight Streamlit interface. The current scaffold reserves modules for
@@ -17,7 +21,7 @@ that work. Implementing these modules and the SQL schema is part of Milestone 1.
 | `src/mh_risk_outreach/db/repository.py` | SQLite initialization, record loading, and queries |
 | `src/mh_risk_outreach/ui/app.py` | Milestone 1 Streamlit display of SQL records |
 | `tests/unit/test_main.py` | Test asserting `main()` launches the Streamlit display |
-| `tests/integration/` | Reserved for future pipeline and database tests |
+| `tests/integration/` | End-to-end Milestone 3 checks on the full dataset (see [verification results](../milestone-3/verification.md)) |
 | `tests/fixtures/` | Reserved for future synthetic test datasets |
 | `data/` | Shared public healthcare datasets; see its README |
 
