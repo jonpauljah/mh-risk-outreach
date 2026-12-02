@@ -45,6 +45,38 @@ CASE_PICKER = "outreach_case_picker"
 UPDATE_RESULT = "outreach_update_result"
 OUTREACH_TAB = "outreach_tab"
 ACTIVE_CASES_TAB = "Active Cases"
+GUIDE = """
+1. **Safety Review** lists members whose latest survey reports self-harm or
+   suicidal thoughts, at any risk band. Review it first. These cases can be
+   created even when standard capacity is full.
+2. **Standard Outreach** lists High and Very High risk members, highest
+   priority first, limited to the remaining slots. Choose members in
+   *Members to create cases for* and click **Create Outreach Cases**.
+3. **Active Cases** — choose a case and click **Update Case**. Then
+   **Accept Case** (choose another action and give a reason to override),
+   choose an outcome and click **Save Outcome**, then click **Complete Case**.
+4. **Reassess Member** (button above the tabs) — enter the Member ID of a
+   member who already has a case, change survey answers, and click
+   **Save Operational Reassessment**. The previous and new risk score, band,
+   contact rank, and recommendation appear side by side.
+5. **History & Reporting** is read-only. **Member History & Comparison**
+   shows each member's cases and their earlier and later risk scores.
+
+Risk scores (0–100) are model estimates used to prioritize outreach. They are
+not diagnoses, and every case is created and closed by a person.
+"""
+TAB_HELP = {
+    "safety": (
+        "Members whose latest survey reports self-harm or suicidal thoughts, at "
+        "any risk band. Select members below and click **Create Outreach Cases**. "
+        "These cases can exceed the shared capacity."
+    ),
+    "standard": (
+        "Unflagged High and Very High risk members, in contact order (rank 1 "
+        "first), limited to the remaining standard slots. Select members below "
+        "and click **Create Outreach Cases**."
+    ),
+}
 logger = logging.getLogger(__name__)
 
 
@@ -142,6 +174,7 @@ def _worklist(
     queue: str,
     empty_message: str,
 ) -> None:
+    st.caption(TAB_HELP[queue])
     if not candidates:
         st.info(empty_message)
         return
@@ -212,6 +245,34 @@ def _submit_case_update(update: Callable[[], None], success_message: str) -> Non
     st.session_state[OUTREACH_TAB] = ACTIVE_CASES_TAB
 
 
+def _next_step(case: dict[str, Any]) -> str:
+    if case["status"] == "Pending":
+        return "Accept Case"
+    if case["outcome"] is None or case["outcome_recorded_at"] is None:
+        return "Save Outcome"
+    return "Complete Case"
+
+
+NEXT_STEP_HELP = {
+    "Accept Case": (
+        "Keep the recommended action or choose another one (an override needs a "
+        "justification), then click **Accept Case**."
+    ),
+    "Save Outcome": "Choose what happened on contact, then click **Save Outcome**.",
+    "Complete Case": (
+        "Check the saved outcome above, then click **Complete Case**. To correct "
+        "it first, choose another outcome and click **Save Outcome**."
+    ),
+}
+
+
+def _risk_at_creation(case: dict[str, Any]) -> str:
+    score = case["risk_score"]
+    if case["scoring_status"] != "Scored" or score is None:
+        return "Not scored"
+    return f"{score:.1f} of 100 · {case['band_level_priority']} band"
+
+
 def _case_form(policy: OutreachPolicy, case: dict[str, Any]) -> None:
     case_id = case["case_id"]
     recommended = case["recommended_action"]
@@ -222,7 +283,9 @@ def _case_form(policy: OutreachPolicy, case: dict[str, Any]) -> None:
 
     st.subheader(f"Case {case_id} · Member {case['Member_ID']}")
     st.write(f"**{case['status']}** · Assessment {case['assessment_id']}")
+    st.caption(f"Next step · {NEXT_STEP_HELP[_next_step(case)]}")
     for label, value in (
+        ("Risk when the case was created", _risk_at_creation(case)),
         ("Original recommendation", recommended),
         ("Recommendation reason", case["recommendation_reason"]),
         ("Selected action", selected),
@@ -359,6 +422,10 @@ def _active_cases(policy: OutreachPolicy, cases: list[dict[str, Any]]) -> None:
         st.info("There are no active outreach cases.")
         return
 
+    st.caption(
+        "Pending and Accepted cases. Choose a case and click **Update Case** to "
+        "take its next step. Completing a case frees its capacity slot."
+    )
     st.dataframe(
         pd.DataFrame(
             [
@@ -366,6 +433,8 @@ def _active_cases(policy: OutreachPolicy, cases: list[dict[str, Any]]) -> None:
                     "Case ID": case["case_id"],
                     "Member ID": case["Member_ID"],
                     "Status": case["status"],
+                    "Next step": _next_step(case),
+                    "Risk at creation": _risk_at_creation(case),
                     "Recommended action": case["recommended_action"],
                     "Accepted action": case["accepted_action"],
                 }
@@ -395,6 +464,8 @@ def main() -> None:
     st.caption(
         "Model scores estimate risk. Review the recommendation and member context before creating a case."
     )
+    with st.expander("How to use this page, step by step"):
+        st.markdown(GUIDE)
     st.button("Refresh outreach")
 
     result = st.session_state.pop(CREATION_RESULT, None)

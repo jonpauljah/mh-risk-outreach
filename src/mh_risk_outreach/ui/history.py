@@ -15,7 +15,11 @@ from mh_risk_outreach.db.reporting import (
     load_reporting_overview,
     search_completed_cases,
 )
-from mh_risk_outreach.ui.reassessment import _show_comparison, _show_value
+from mh_risk_outreach.ui.reassessment import (
+    _show_comparison,
+    _show_value,
+    show_score_change,
+)
 
 HISTORY_TAB = "History & Reporting"
 HISTORY_VIEW = "history_view"
@@ -229,6 +233,19 @@ def _completed_cases(db_path: str) -> None:
         _case_details(by_id[selected])
 
 
+def _score_changes(assessments: list[dict[str, Any]]) -> list[str]:
+    """Describe each score against the member's preceding scored assessment."""
+    changes, previous = [], None
+    for assessment in assessments:
+        score = assessment["risk_score"]
+        if assessment["scoring_status"] == "PendingScoring" or score is None:
+            changes.append(NOT_SCORED)
+            continue
+        changes.append("—" if previous is None else f"{score - previous:+.1f}")
+        previous = score
+    return changes
+
+
 def _assessment_table(assessments: list[dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(
         [
@@ -239,13 +256,16 @@ def _assessment_table(assessments: list[dict[str, Any]]) -> pd.DataFrame:
                 "Risk score (0–100)": _score(
                     assessment["scoring_status"], assessment["risk_score"]
                 ),
+                "Change from previous": change,
                 "Risk band": _show_value(assessment["band_level_priority"]),
                 "Contact rank": _rank(
                     assessment["rank_priority"], assessment["rank_context"]
                 ),
                 "Recommended action": _show_value(assessment["recommendation_action"]),
             }
-            for assessment in assessments
+            for assessment, change in zip(
+                assessments, _score_changes(assessments), strict=True
+            )
         ]
     )
 
@@ -279,6 +299,7 @@ def _member_comparison(history: MemberHistory) -> None:
         format_func=lambda item: f"Assessment {item} · {by_id[item]['created_at']}",
     )
     after = by_id[chosen]
+    show_score_change(baseline, after, show_changed_responses=False)
     changes = changed_survey_values(baseline["inputs"], after["inputs"])
     st.markdown(
         f"**Changed survey responses** · baseline {baseline['assessment_id']} "
@@ -341,7 +362,11 @@ def _member_history(db_path: str) -> None:
 
     st.markdown("**Assessments**")
     st.dataframe(_assessment_table(history.assessments), hide_index=True)
-    st.caption("Contact rank is relative to the cohort scored with each assessment.")
+    st.caption(
+        "Each row is one saved assessment, oldest first. Change from previous "
+        "compares the risk score with the preceding scored assessment. Contact "
+        "rank is relative to the cohort scored with each assessment."
+    )
     _member_comparison(history)
 
 

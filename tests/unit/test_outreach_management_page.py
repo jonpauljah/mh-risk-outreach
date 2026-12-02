@@ -995,7 +995,17 @@ def test_history_search_and_comparison_after_reassessment(scored_db):
     assert cases["Next reassessment"].tolist() == [f"Assessment {later} · 88.0"]
     assert assessments["Source"].tolist() == ["Baseline", "Reassessment"]
     assert assessments["Risk score (0–100)"].iloc[1] == "88.0"
+    assert assessments["Change from previous"].tolist() == ["—", "-10.0"]
     assert assessments["Contact rank"].iloc[1] == "2 of 5"
+    change = {metric.label: metric for metric in tab.metric}
+    assert change["New risk score (0–100)"].value == "88.0"
+    assert change["New risk score (0–100)"].delta == "-10.0 from 98.0"
+    assert change["New risk band"].value == "High"
+    assert change["New risk band"].delta == "was Very High"
+    assert change["New contact rank"].value == "2 of 5"
+    assert f"Recommended action · {case['recommended_action']} → " in "".join(
+        item.value for item in tab.text
+    )
     assert changes.to_dict("records") == [
         {"Field": "Sleep Trouble", "Baseline": str(baseline_sleep), "Later": "8"}
     ]
