@@ -11,8 +11,8 @@ and [current risk-scoring design](../risk-scoring.md) for the baseline.
 Milestone 3 aims to turn predictions into a manageable outreach workflow:
 preserve assessment history, recommend actions, let a manager select and track
 cases, and report outcomes. The [architecture and workflows](architecture-and-workflows.md)
-describe the intended data flow. The progress table identifies the work
-available in the PR stack and the work still planned.
+describe the data flow. The progress table links each issue to the pull
+request that delivered it.
 
 ## Objectives and Scope
 
@@ -34,7 +34,8 @@ available in the PR stack and the work still planned.
 
 ## Case Manager User Stories
 
-These stories describe the planned outreach workflow and its intended value.
+These stories describe the outreach workflow and its intended value. The
+[user guide](user-guide.md) shows how each one is done in the app.
 
 - As a case manager, I want to run population scoring when I choose, so that I
   can review an updated outreach worklist.
@@ -71,14 +72,28 @@ implementation guide.
 | [#39](https://github.com/jonpauljah/mh-risk-outreach/issues/39) | Worklists and case creation UI | #37, #38 | [PR #53](https://github.com/jonpauljah/mh-risk-outreach/pull/53) adds Safety Review, Standard Outreach, and Active Cases. |
 | [#40](https://github.com/jonpauljah/mh-risk-outreach/issues/40) | Active case management UI | #38, #39 | [PR #54](https://github.com/jonpauljah/mh-risk-outreach/pull/54) adds action acceptance, outcome recording, and case completion. |
 | [#41](https://github.com/jonpauljah/mh-risk-outreach/issues/41) | Manual reassessment and demo presets | #34–#40 | [PR #55](https://github.com/jonpauljah/mh-risk-outreach/pull/55) adds an atomic scored submission, assessment comparisons, and three editable demo presets. |
-| [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) | Read-only history and comparisons | #38, #39, #41 | The History & Reporting tab adds Overview, Completed Cases search, and Member History & Comparison through read-only SQLite queries. |
+| [#42](https://github.com/jonpauljah/mh-risk-outreach/issues/42) | Read-only history and comparisons | #38, #39, #41 | **Merged:** [PR #56](https://github.com/jonpauljah/mh-risk-outreach/pull/56) adds the History & Reporting tab with Overview, Completed Cases search, and Member History & Comparison through read-only SQLite queries. |
+| [#43](https://github.com/jonpauljah/mh-risk-outreach/issues/43) | Validate and document the proof of concept | #31–#42 | End-to-end integration tests on the 10,000-row dataset, a recorded fresh-clone run with runtimes, the user guide, the demo script, and the limitations and open decisions. Outreach Management now shows step-by-step guidance and a previous-versus-new **Risk change** summary. |
 
-## Remaining Work and Implementation Order
+## Milestone 3 Documents
 
-Validate and document the complete proof of concept (#43).
+| Document | Use it to |
+| --- | --- |
+| [Getting started](../../getting-started.md#quick-start-fresh-computer) | Set up a fresh computer and run every command |
+| [User guide](user-guide.md) | Learn what to click in Outreach Management and how to read previous and new risk scores |
+| [Demo script](demo-script.md) | Run the 10–12 minute presentation demo |
+| [Verification results](verification.md) | See the tests, the fresh-clone run, observed runtimes, and how each requirement was checked |
+| [Open decisions and limitations](limitations-and-decisions.md) | Review the contract difference, unvalidated recommendation assumptions, the model choice, and known limits |
+| [Architecture and workflows](architecture-and-workflows.md) | Understand the data flow, tables, and lifecycle |
 
-The manager-driven case creation flow requires the sponsor approval
-noted in #37 because the client contract describes a different workflow.
+## Remaining Work
+
+Implementation and verification for Milestone 3 are complete. One decision
+remains outside the code: the sponsor must approve the manager-driven case
+creation flow, because the client contract wording describes a different
+workflow. Until then it is tracked as
+[pending sponsor approval](limitations-and-decisions.md#client-contract-difference-manual-case-creation)
+and must not be presented as accepted contract compliance.
 
 ## Milestone Deliverables
 
@@ -98,6 +113,7 @@ The 10,000-row synthetic dataset and this local proof of concept do not establis
 clinical validity or real-world performance. Outputs support human decisions;
 they are not diagnoses, clinical thresholds, or automated treatment. The scope
 does not add model families, automated treatment, or another database. Rule
-thresholds and workflow assumptions require sponsor/domain validation.
+thresholds and workflow assumptions require sponsor/domain validation. The
+full list is in [open decisions and limitations](limitations-and-decisions.md).
 
 Return to the [documentation index](../README.md).

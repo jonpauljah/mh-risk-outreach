@@ -1,12 +1,64 @@
 # Getting started
 
+## Quick start (fresh computer)
+
+You need Git and [uv](https://docs.astral.sh/uv/). uv installs the pinned
+Python 3.12 and every dependency from `uv.lock`. Run every command from the
+project root: the database (`patients.db`) and the trained models
+(`artifacts/`) are created in the current folder, and neither is committed to
+Git.
+
+```bash
+# 1. Install uv (once). macOS / Linux / Git Bash:
+curl -LsSf https://astral.sh/uv/install.sh | sh
+# Windows PowerShell instead:
+#   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+# Restart the terminal afterwards.
+
+# 2. Get the code and install dependencies.
+git clone https://github.com/jonpauljah/mh-risk-outreach.git
+cd mh-risk-outreach
+uv sync
+
+# 3. Import the 10,000 survey records into SQLite.
+uv run python -m mh_risk_outreach.etl.pipeline
+
+# 4. Train the three models.
+uv run python -m mh_risk_outreach.models.train --model logistic_regression
+uv run python -m mh_risk_outreach.models.train --model random_forest
+uv run python -m mh_risk_outreach.models.train --model xgboost
+
+# 5. Publish the operational outreach worklist (2,000 held-out members).
+uv run python -m mh_risk_outreach.scoring --operational
+
+# 6. Optional: score all three models for the Risk scoring comparison page.
+uv run python -m mh_risk_outreach.scoring --model all
+
+# 7. Open the app in the browser (http://localhost:8501).
+uv run mh-risk-outreach
+```
+
+Steps 3–5 took about 30 seconds on the reference laptop. Step 6 took about
+3.5 minutes, mostly for Random Forest explanations. On a new computer,
+`uv sync` also downloads the dependencies first. See
+[observed runtimes](docs/milestone-3/verification.md#observed-runtimes).
+
+In the app, open **Outreach Management** from the sidebar. The
+[case manager user guide](docs/milestone-3/user-guide.md) explains each screen,
+and the [demo script](docs/milestone-3/demo-script.md) walks through the full
+case lifecycle. The numbered steps below explain each command in detail.
+
+## Step-by-step setup
+
 1. Install uv:
 
    ```bash
    curl -LsSf https://astral.sh/uv/install.sh | sh
    ```
 
-   Restart your terminal so the `uv` command is available.
+   On Windows PowerShell, run
+   `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+   instead. Restart your terminal so the `uv` command is available.
 
 2. Open the project folder:
 
@@ -173,9 +225,13 @@
    operational scores are unavailable or outdated, rerun step 6 and review
    the member again.
 
-   After a save, compare the previous and saved assessments side by side.
-   The comparison includes unchanged responses and the model version and
-   cohort used for scoring. Contact rank is relative to each recorded cohort.
+   After a save, the **Risk change** summary compares the previous and saved
+   assessments: the new risk score with its change from the previous score,
+   the new band and rank with the previous values, the recommended action
+   before and after, and the survey responses that changed. Expand **All
+   assessment fields (before and after)** for unchanged responses and the
+   model version and cohort used for scoring. Contact rank is relative to
+   each recorded cohort.
    Reopen the member to compare the current and preceding assessments.
    A qualifying reassessment can make a member eligible for a later case.
    Creating that case still requires a separate manager action.
@@ -196,8 +252,10 @@
      accepted action, override justification, outcome, originating
      assessment, and next reassessment.
    - **Member History & Comparison** looks up an exact Member ID and lists
-     every case and assessment for that member. It compares the baseline
-     with a later assessment and lists the survey responses that changed.
+     every case and assessment for that member, with each score's change from
+     the previous assessment. It compares the baseline with a later
+     assessment in the same **Risk change** summary and lists the survey
+     responses that changed.
 
    A recorded outcome describes the outreach contact only. It does not show
    that engagement succeeded or that risk changed. When no reassessment
@@ -208,6 +266,17 @@
 
     ```bash
     uv run pytest
+    ```
+
+    The suite includes `tests/integration`, which imports the full 10,000-row
+    dataset, trains the models, and runs the complete outreach lifecycle and a
+    Streamlit walkthrough in temporary folders. It never touches your
+    `patients.db` or `artifacts/`. Run only those checks, or skip them for a
+    quicker unit run:
+
+    ```bash
+    uv run pytest tests/integration
+    uv run pytest -m "not integration"
     ```
 
     The pre-push hook runs the test suite without coverage to keep routine checks
@@ -222,18 +291,18 @@
 
     See [development dependency commands](docs/dependencies/dev-dependencies.md#local-commands) for linting, formatting, type checking, and testing.
 
-8. Initialize the pre-push hooks:
+11. Initialize the pre-push hooks:
 
-   ```bash
-   uv run prek install --hook-type pre-push
-   ```
+    ```bash
+    uv run prek install --hook-type pre-push
+    ```
 
-   Each contributor must run this once in their checkout, including after a
-   fresh clone. The hooks run the configured checks before `git push`.
-   Verify the setup by running:
+    Each contributor must run this once in their checkout, including after a
+    fresh clone. The hooks run the configured checks before `git push`.
+    Verify the setup by running:
 
-   ```bash
-   uv run prek run --all-files --hook-stage pre-push
-   ```
+    ```bash
+    uv run prek run --all-files --hook-stage pre-push
+    ```
 
-   See the [hook setup guide](docs/hooks/README.md) for details and troubleshooting.
+    See the [hook setup guide](docs/hooks/README.md) for details and troubleshooting.

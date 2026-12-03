@@ -8,6 +8,7 @@ import streamlit as st
 from mh_risk_outreach import operational
 from mh_risk_outreach.config import BINARY_FLAGS, FEATURES, INTEGER_SCORES, REAL_HOURS
 from mh_risk_outreach.db.assessments import get_assessment, load_reassessment_comparison
+from mh_risk_outreach.db.reporting import changed_survey_values
 from mh_risk_outreach.outreach_policy import OutreachPolicy
 from mh_risk_outreach.prepare import ONE_HOT_CATEGORIES, ORDINAL_CATEGORIES
 
@@ -32,6 +33,11 @@ DEMO_PRESETS: dict[str, dict[str, int | float]] = {
     "Sleep difficulty": {"Sleep_Trouble": 8, "Sleep_Hours_Night": 5.0, "Fatigue": 8},
 }
 SURVEY_CHOICES = {**ORDINAL_CATEGORIES, **ONE_HOT_CATEGORIES}
+NOT_SCORED = "Not scored"
+SCORE_NOTE = (
+    "A higher score means higher estimated risk for outreach priority. "
+    "Scores are model estimates, not diagnoses."
+)
 
 ASSESSMENT_DETAILS = {
     "Assessment ID": "assessment_id",
@@ -137,6 +143,99 @@ def _show_comparison(previous: dict[str, Any] | None, current: dict[str, Any]) -
     )
 
 
+def _scored_value(assessment: dict[str, Any]) -> float | None:
+    if assessment.get("scoring_status") != "Scored":
+        return None
+    score = assessment.get("risk_score")
+    return None if score is None else float(score)
+
+
+def _rank_text(assessment: dict[str, Any]) -> str:
+    rank = assessment.get("rank_priority")
+    if rank is None:
+        return "—"
+    size = (assessment.get("rank_context") or {}).get("cohort_size")
+    return f"{rank} of {size}" if size is not None else str(rank)
+
+
+def show_score_change(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    show_changed_responses: bool = True,
+) -> None:
+    """Summarize the previous and new risk score, band, rank, and recommendation."""
+    st.markdown(
+        f"**Risk change · assessment {before['assessment_id']} "
+        f"→ assessment {after['assessment_id']}**"
+    )
+    previous_score, new_score = _scored_value(before), _scored_value(after)
+    score_column, band_column, rank_column = st.columns(3)
+    if new_score is None:
+        score_column.metric(
+            "New risk score (0–100)",
+            NOT_SCORED,
+            f"was {_score_text(previous_score)}",
+            delta_color="off",
+            delta_arrow="off",
+        )
+    elif previous_score is None:
+        score_column.metric("New risk score (0–100)", f"{new_score:.1f}")
+    else:
+        change = round(new_score - previous_score, 1)
+        score_column.metric(
+            "New risk score (0–100)",
+            f"{new_score:.1f}",
+            f"{change:+.1f} from {previous_score:.1f}",
+            # A higher score means higher estimated risk, so show increases in red.
+            delta_color="inverse" if change else "off",
+            delta_arrow="auto" if change else "off",
+        )
+    band_column.metric(
+        "New risk band",
+        _show_value(after.get("band_level_priority")),
+        f"was {_show_value(before.get('band_level_priority'))}",
+        delta_color="off",
+        delta_arrow="off",
+    )
+    rank_column.metric(
+        "New contact rank",
+        _rank_text(after),
+        f"was {_rank_text(before)}",
+        delta_color="off",
+        delta_arrow="off",
+        help="Rank 1 is contacted first. Each rank is relative to the cohort "
+        "scored with that assessment.",
+    )
+    st.text(
+        "Recommended action · "
+        f"{_show_value(before.get('recommendation_action'))} → "
+        f"{_show_value(after.get('recommendation_action'))}"
+    )
+    if show_changed_responses:
+        changes = [
+            f"{field.replace('_', ' ')} {_show_value(old)} → {_show_value(new)}"
+            for field, old, new in changed_survey_values(
+                before.get("inputs") or {}, after.get("inputs") or {}
+            )
+        ]
+        st.text(
+            "Changed survey responses · " + ("; ".join(changes) if changes else "none")
+        )
+    st.caption(SCORE_NOTE)
+
+
+def _score_text(score: float | None) -> str:
+    return NOT_SCORED if score is None else f"{score:.1f}"
+
+
+def _show_all_fields(
+    previous: dict[str, Any] | None, current: dict[str, Any], *, expanded: bool
+) -> None:
+    with st.expander("All assessment fields (before and after)", expanded=expanded):
+        _show_comparison(previous, current)
+
+
 def _submit(
     policy: OutreachPolicy,
     member_id: int,
@@ -215,6 +314,16 @@ def _survey_form(
         st.warning(f"Operational scoring is unavailable. {scoring_issue}")
 
     draft = f"reassessment_fields_{st.session_state.get(DRAFT, 0)}"
+    st.markdown("**Updated survey responses**")
+    st.caption(
+        "Fields start with the current saved answers. "
+        + (
+            "Try a preset to see which answers change. Nothing is saved."
+            if demo
+            else "Change only what is different now, then click "
+            "**Save Operational Reassessment** at the bottom."
+        )
+    )
     if demo:
         # Widgets in a form require a submit button, so demo widgets stand alone.
         _survey_fields(defaults, draft)
@@ -278,6 +387,13 @@ def _survey_fields(
 
 def show_reassessment(policy: OutreachPolicy, scoring_issue: str | None) -> None:
     st.header("Reassess Member")
+    st.caption(
+        "Step 1: enter the Member ID of a member who already has an outreach case "
+        "(the first case saves the baseline assessment) and click **Find Member**. "
+        "Step 2: change the survey answers that are different now. "
+        "Step 3: click **Save Operational Reassessment**. The member is rescored "
+        "and the previous and new risk scores appear side by side."
+    )
     with st.form("reassessment_lookup"):
         st.text_input("Member ID", key=MEMBER_INPUT)
         st.form_submit_button("Find Member", on_click=_find_member)
@@ -310,7 +426,8 @@ def show_reassessment(policy: OutreachPolicy, scoring_issue: str | None) -> None
             reviewed = get_assessment(reviewed_id, policy.db_path)
             if saved is not None and reviewed is not None:
                 st.subheader(f"Saved reassessment {saved_id}")
-                _show_comparison(reviewed, saved)
+                show_score_change(reviewed, saved)
+                _show_all_fields(reviewed, saved, expanded=False)
     except sqlite3.Error:
         st.error("The database could not load the assessment. Reload to try again.")
         return
@@ -321,6 +438,11 @@ def show_reassessment(policy: OutreachPolicy, scoring_issue: str | None) -> None
     st.subheader(f"Member {member_id} · Current assessment {current['assessment_id']}")
     st.write(f"Scoring status · {current['scoring_status']}")
     if previous is None:
-        st.caption("This member has no earlier saved assessment.")
-    _show_comparison(previous, current)
+        st.caption(
+            "This member has no earlier saved assessment. After you save a "
+            "reassessment, its new risk score is compared with this one here."
+        )
+    else:
+        show_score_change(previous, current)
+    _show_all_fields(previous, current, expanded=previous is None)
     _survey_form(current, policy, member_id, scoring_issue)
